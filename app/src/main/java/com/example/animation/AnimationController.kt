@@ -288,8 +288,8 @@ class AnimationController(
         // ColorOS 17 reference video tuning:
         //   zeta = 0.80 -> ~1.5% subtle peak overshoot (no bouncy wobble)
         //   omega = 10.2 -> 90% progress in ~0.22s, full settle in ~0.49s
-        private const val UNLOCK_OMEGA = 10.2f
-        private const val UNLOCK_DAMPING_RATIO = 0.80f
+        private const val UNLOCK_OMEGA = 9.0f
+        private const val UNLOCK_DAMPING_RATIO = 0.86f
         private const val LOCK_OMEGA = 9.8f
         private const val LOCK_DAMPING_RATIO = 0.86f
 

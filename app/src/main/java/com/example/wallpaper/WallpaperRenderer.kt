@@ -11,6 +11,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
@@ -25,6 +26,7 @@ import com.example.R
 import com.example.animation.ClockAnimationFrame
 import com.example.depth.DepthMapStore
 import com.example.model.ClockLayout
+import com.example.model.ClockScreenTransform
 import com.example.model.ScreenTarget
 import com.example.model.WallpaperPreset
 import com.example.model.WallpaperScreenConfig
@@ -35,6 +37,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.Random
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -76,17 +80,50 @@ class WallpaperRenderer(
     private val colonRect = Rect()
     private val srcInXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
     private val srcAtopXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+    private val compositePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val hsvScratch = FloatArray(3)
+    private var widthScratch = FloatArray(8)
 
     private var cachedSourceKey: String? = null
     private var cachedBitmap: Bitmap? = null
     private var cachedSampledLuminance: Float = 0.25f
     private var cachedSampledAccentColor: Int = Color.rgb(225, 198, 178)
 
-    private var cachedBlurKey: String? = null
-    private var cachedBlurredBitmap: Bitmap? = null
+    // Cached ColorMatrixColorFilter (avoids per-frame allocation when brightness/contrast are unchanged)
+    private var cachedFilterBrightness: Float = Float.NaN
+    private var cachedFilterContrast: Float = Float.NaN
+    private var cachedColorFilter: ColorMatrixColorFilter? = null
 
-    private var cachedClockBlurKey: String? = null
-    private var cachedClockBlurredBitmap: Bitmap? = null
+    // Cached RadialGradient vignette shader
+    private var cachedVignetteW: Int = -1
+    private var cachedVignetteH: Int = -1
+    private var cachedVignetteAlpha: Int = -1
+    private var cachedVignetteShader: RadialGradient? = null
+
+    // Cached frosted-glass & rim LinearGradient shaders
+    private var cachedGlassGradTop: Int = Int.MIN_VALUE
+    private var cachedGlassGradBottom: Int = Int.MIN_VALUE
+    private var cachedGlassTopColor: Int = 0
+    private var cachedGlassBottomColor: Int = 0
+    private var cachedGlassShader: LinearGradient? = null
+
+    private var cachedRimGradTop: Int = Int.MIN_VALUE
+    private var cachedRimGradBottom: Int = Int.MIN_VALUE
+    private var cachedRimTopColor: Int = 0
+    private var cachedRimBottomColor: Int = 0
+    private var cachedRimShader: LinearGradient? = null
+
+    // Cached Lock & Home layout geometries (constant across transition frames)
+    private var cachedLockGeomKey: GeomCacheKey? = null
+    private var cachedLockGeom: ScreenClockGeometry? = null
+    private var cachedHomeGeomKey: GeomCacheKey? = null
+    private var cachedHomeGeom: ScreenClockGeometry? = null
+
+    // Cached static frosted-glass composite bitmap (bypasses saveLayer & 5 draw passes when idle)
+    private var cachedGlassCompositeKey: GlassCompositeKey? = null
+    private var cachedGlassCompositeBitmap: Bitmap? = null
+    private var cachedGlassCompositeLeft: Int = 0
+    private var cachedGlassCompositeTop: Int = 0
 
     private val depthMapStore = DepthMapStore(context.applicationContext)
     private var cachedDepthKey: String? = null
@@ -183,13 +220,22 @@ class WallpaperRenderer(
             effects.dimAmount
         }
 
+        val activeSourceKey = cachedSourceKey ?: "none"
         if (sourceBitmap != null) {
             applyBrightnessContrast(effects.brightness, effects.contrast)
             if (crossfadeDiffBg && lockCfg.effects.blurRadius.roundToInt() != homeCfg.effects.blurRadius.roundToInt()) {
                 val lockBlur = lockCfg.effects.blurRadius.roundToInt().coerceIn(0, 28)
                 val homeBlur = homeCfg.effects.blurRadius.roundToInt().coerceIn(0, 28)
-                val lockBmp = if (lockBlur > 0) resolveBlurredBitmap(sourceBitmap, lockBlur) else sourceBitmap
-                val homeBmp = if (homeBlur > 0) resolveBlurredBitmap(sourceBitmap, homeBlur) else sourceBitmap
+                val lockBmp = if (lockBlur > 0) {
+                    WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, lockBlur, forClockGlass = false)
+                } else {
+                    sourceBitmap
+                }
+                val homeBmp = if (homeBlur > 0) {
+                    WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, homeBlur, forClockGlass = false)
+                } else {
+                    sourceBitmap
+                }
                 imagePaint.alpha = 255
                 drawCenterCrop(
                     canvas = canvas,
@@ -216,7 +262,7 @@ class WallpaperRenderer(
                 }
             } else {
                 val bitmapToDraw = if (effectiveBgBlur > 0) {
-                    resolveBlurredBitmap(sourceBitmap, effectiveBgBlur)
+                    WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, effectiveBgBlur, forClockGlass = false)
                 } else {
                     sourceBitmap
                 }
@@ -286,20 +332,26 @@ class WallpaperRenderer(
             canvas.drawRect(boundsRect, overlayPaint)
         }
 
-        // 4. Soft edge vignette (applied uniformly over both sharp & masked blurred wallpaper)
+        // 4. Soft edge vignette (cached shader to avoid per-frame allocation)
         if (effects.vignette > 0.005f) {
-            val radius = max(width, height) * 0.78f
             val alpha = (effects.vignette.coerceIn(0f, 0.85f) * 190f).roundToInt()
+            if (cachedVignetteShader == null || cachedVignetteW != width || cachedVignetteH != height || cachedVignetteAlpha != alpha) {
+                val radius = max(width, height) * 0.78f
+                cachedVignetteW = width
+                cachedVignetteH = height
+                cachedVignetteAlpha = alpha
+                cachedVignetteShader = RadialGradient(
+                    width * 0.5f,
+                    height * 0.45f,
+                    radius,
+                    intArrayOf(Color.TRANSPARENT, Color.argb(alpha, 6, 8, 12)),
+                    floatArrayOf(0.45f, 1.0f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
             overlayPaint.colorFilter = null
             overlayPaint.color = Color.WHITE
-            overlayPaint.shader = RadialGradient(
-                width * 0.5f,
-                height * 0.45f,
-                radius,
-                intArrayOf(Color.TRANSPARENT, Color.argb(alpha, 6, 8, 12)),
-                floatArrayOf(0.45f, 1.0f),
-                Shader.TileMode.CLAMP,
-            )
+            overlayPaint.shader = cachedVignetteShader
             canvas.drawRect(boundsRect, overlayPaint)
             overlayPaint.shader = null
         }
@@ -325,6 +377,7 @@ class WallpaperRenderer(
                 width = width.toFloat(),
                 height = height.toFloat(),
                 plan = clockPlan,
+                sourceKey = activeSourceKey,
                 sourceBitmap = sourceBitmap,
                 screenConfig = screenConfig,
                 effectiveScale = effectiveScale,
@@ -332,6 +385,7 @@ class WallpaperRenderer(
                 effectiveDimAmount = effectiveDimAmount,
                 blurOffsetX = bgShiftX - activeClockShiftX,
                 blurOffsetY = bgShiftY - activeClockShiftY,
+                parallaxActive = parallaxActive,
                 frostedGlassEnabled = state.typography.clockBackdropBlurEnabled,
                 blurLevel = clockBlurLevel,
                 glassOpacity = state.typography.clockGlassOpacity.coerceIn(0.15f, 0.95f),
@@ -392,6 +446,63 @@ class WallpaperRenderer(
         cachedSampledLuminance = computeLuminance(base)
         cachedSampledAccentColor = blendColors(base, secondary, 0.45f)
     }
+
+    private data class GeomCacheKey(
+        val isHome: Boolean,
+        val layout: ClockLayout,
+        val fontSizeSp: Float,
+        val letterSpacingEm: Float,
+        val lineHeightFactor: Float,
+        val positionX: Float,
+        val positionY: Float,
+        val axisValues: Map<String, Float>,
+        val width: Float,
+        val height: Float,
+        val hours: String,
+        val minutes: String,
+        val dateText: String,
+        val secondsText: String,
+        val showDate: Boolean,
+        val showSeconds: Boolean,
+        val fontId: String,
+    )
+
+    private data class GlassCompositeKey(
+        val width: Int,
+        val height: Int,
+        val sourceKey: String,
+        val blurBitmapId: Int,
+        val fontId: String,
+        val variationSettings: String?,
+        val typefaceId: Int,
+        val fontSizePxBits: Int,
+        val letterSpacingBits: Int,
+        val hoursText: String,
+        val minutesText: String,
+        val hoursCxBits: Int,
+        val hoursBaseBits: Int,
+        val minutesCxBits: Int,
+        val minutesBaseBits: Int,
+        val colonCxBits: Int,
+        val colonBaseBits: Int,
+        val colonAlphaBits: Int,
+        val colonScaleXBits: Int,
+        val colonScaleYBits: Int,
+        val digitsLeftBits: Int,
+        val digitsTopBits: Int,
+        val digitsRightBits: Int,
+        val digitsBottomBits: Int,
+        val effectiveScaleBits: Int,
+        val effectiveDimBits: Int,
+        val brightnessBits: Int,
+        val contrastBits: Int,
+        val glassOpacityBits: Int,
+        val edgeLightEnabled: Boolean,
+        val edgeLightIntensityBits: Int,
+        val onePlusRed: Boolean,
+        val clockBaseColor: Int,
+        val accentColor: Int,
+    )
 
     private class ScreenClockGeometry(
         val fontSizePx: Float,
@@ -477,7 +588,12 @@ class WallpaperRenderer(
         val secRaw = secondsFormat.format(date)
         val sideMargin = width * 0.05f
 
-        val lockGeom = computeLayoutGeometry(
+        val fontMeta = typographyEngine.getCurrentMetadata()
+        val activeFontId = "${fontMeta.familyName}|${fontMeta.fileName}|${fontMeta.filePath ?: "bundled"}"
+        val lockSecondsText = if (type.lockClock.layout == ClockLayout.BIG) "${secRaw}s" else ":$secRaw"
+        val homeSecondsText = if (type.homeClock.layout == ClockLayout.BIG) "${secRaw}s" else ":$secRaw"
+
+        val lockGeom = resolveCachedGeometry(
             cfg = type.lockClock,
             isHome = false,
             width = width,
@@ -487,12 +603,13 @@ class WallpaperRenderer(
             hours = hours,
             minutes = minutes,
             dateText = dateText,
-            secondsText = if (type.lockClock.layout == ClockLayout.BIG) "${secRaw}s" else ":$secRaw",
+            secondsText = lockSecondsText,
             showDate = type.showDate,
             showSeconds = type.showSeconds,
-            animating = animationFrame.transitionActive,
+            fontId = activeFontId,
+            animating = false,
         )
-        val homeGeom = computeLayoutGeometry(
+        val homeGeom = resolveCachedGeometry(
             cfg = type.homeClock,
             isHome = true,
             width = width,
@@ -502,26 +619,14 @@ class WallpaperRenderer(
             hours = hours,
             minutes = minutes,
             dateText = dateText,
-            secondsText = if (type.homeClock.layout == ClockLayout.BIG) "${secRaw}s" else ":$secRaw",
+            secondsText = homeSecondsText,
             showDate = type.showDate,
             showSeconds = type.showSeconds,
+            fontId = activeFontId,
             animating = animationFrame.transitionActive,
         )
 
         // Resolve live morphed font variation settings & typeface from the continuous spring state
-        val resolvedTypeface = typographyEngine.resolveTypeface(
-            axisValues = animationFrame.axisValues,
-            animating = animationFrame.transitionActive,
-        )
-        val variationSettings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            typographyEngine.buildPaintVariationSettings(
-                axisValues = animationFrame.axisValues,
-                animating = animationFrame.transitionActive,
-            )
-        } else {
-            null
-        }
-
         val morphedFontSizePx = lerp(lockGeom.fontSizePx, homeGeom.fontSizePx, safeMix).coerceAtLeast(24f)
         val morphedLetterSpacing = lerp(lockGeom.letterSpacing, homeGeom.letterSpacing, safeMix)
         val morphedHoursCx = lerp(lockGeom.hoursCenterX, homeGeom.hoursCenterX, safeMix)
@@ -542,30 +647,11 @@ class WallpaperRenderer(
         val morphedSecBaseline = lerp(lockGeom.secondsBaseline, homeGeom.secondsBaseline, safeMix)
 
         // Measure tight real glyph bounds at the exact morphed typography so glass blur & rim stay locked
-        clockPaint.typeface = resolvedTypeface
-        clockPaint.textSize = morphedFontSizePx
-        clockPaint.letterSpacing = morphedLetterSpacing
-        clockPaint.textAlign = Paint.Align.CENTER
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            clockPaint.setFontVariationSettings(variationSettings)
-        }
-
-        clockPaint.getTextBounds(hours, 0, hours.length, inkRect)
-        clockPaint.getTextBounds(minutes, 0, minutes.length, lineRect)
-        val hoursLeft = morphedHoursCx - inkRect.width() * 0.5f
-        val hoursRight = morphedHoursCx + inkRect.width() * 0.5f
-        val hoursTop = morphedHoursBaseline + inkRect.top
-        val hoursBottom = morphedHoursBaseline + inkRect.bottom
-
-        val minLeft = morphedMinutesCx - lineRect.width() * 0.5f
-        val minRight = morphedMinutesCx + lineRect.width() * 0.5f
-        val minTop = morphedMinutesBaseline + lineRect.top
-        val minBottom = morphedMinutesBaseline + lineRect.bottom
-
-        val digitsLeft = minOf(hoursLeft, minLeft)
-        val digitsRight = maxOf(hoursRight, minRight)
-        val digitsTop = minOf(hoursTop, minTop)
-        val digitsBottom = maxOf(hoursBottom, minBottom)
+        updateMorph(lockGeom, homeGeom, type, hours, minutes, safeMix)
+        val digitsLeft = digitsBounds.left
+        val digitsTop = digitsBounds.top
+        val digitsRight = digitsBounds.right
+        val digitsBottom = digitsBounds.bottom
 
         val clockBaseColor = resolveEffectiveClockColor(screenConfig, type.clockColorHex, type.autoContrastClock)
         val isClockLight = computeLuminance(clockBaseColor) > 0.5f
@@ -583,7 +669,7 @@ class WallpaperRenderer(
         return ClockLayoutPlan(
             fontSizePx = morphedFontSizePx,
             letterSpacing = morphedLetterSpacing,
-            variationSettings = variationSettings,
+            variationSettings = null,
             clockBaseColor = clockBaseColor,
             shadowAlpha = shadowAlpha,
             onePlusRed = type.onePlusRedEnabled,
@@ -617,9 +703,148 @@ class WallpaperRenderer(
             inkTop = inkTop,
             inkRight = digitsRight,
             inkBottom = inkBottom,
-            resolvedTypeface = resolvedTypeface,
+            resolvedTypeface = android.graphics.Typeface.DEFAULT,
             isAnimating = animationFrame.transitionActive,
         )
+    }
+
+    private val morphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var morphLock: ScreenClockGeometry? = null
+    private var morphHome: ScreenClockGeometry? = null
+    private var morphRed = false
+    private var firstMorph: MorphPath? = null
+    private var hoursMorph: MorphPath? = null
+    private var minutesMorph: MorphPath? = null
+    private val colonSource = Path()
+    private val colonOut = Path()
+    private val colonMatrix = android.graphics.Matrix()
+    private var colonPivotY = 0f
+    private var colonFontPx = 1f
+    private val digitsBounds = RectF()
+    private val partBounds = RectF()
+
+    private class GlyphSet(val first: Path?, val hours: Path, val minutes: Path)
+
+    private fun buildGlyphs(
+        g: ScreenClockGeometry, cfg: com.example.model.ClockScreenTransform,
+        hours: String, minutes: String, red: Boolean,
+    ): GlyphSet {
+        clockPaint.typeface = typographyEngine.resolveTypeface(cfg.axisValues, animating = false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            typographyEngine.buildPaintVariationSettings(cfg.axisValues, animating = false)
+                ?.let { clockPaint.setFontVariationSettings(it) }
+        }
+        clockPaint.textSize = g.fontSizePx
+        clockPaint.letterSpacing = g.letterSpacing
+        clockPaint.textAlign = Paint.Align.LEFT
+        fun path(text: String, from: Int, to: Int, x: Float, y: Float) =
+            Path().also { clockPaint.getTextPath(text, from, to, x, y, it) }
+        val hx = g.hoursCenterX - clockPaint.measureText(hours) * 0.5f
+        val mx = g.minutesCenterX - clockPaint.measureText(minutes) * 0.5f
+        val split = if (red && hours.startsWith("1")) 1 else 0
+        val first = if (split == 1) path(hours, 0, 1, hx, g.hoursBaseline) else null
+        val restX = hx + if (split == 1) clockPaint.measureText(hours, 0, 1) else 0f
+        return GlyphSet(
+            first,
+            path(hours, split, hours.length, restX, g.hoursBaseline),
+            path(minutes, 0, minutes.length, mx, g.minutesBaseline),
+        )
+    }
+
+    private fun updateMorph(
+        lock: ScreenClockGeometry, home: ScreenClockGeometry, type: com.example.model.TypographyConfig,
+        hours: String, minutes: String, mix: Float,
+    ) {
+        if (lock !== morphLock || home !== morphHome || morphRed != type.onePlusRedEnabled) {
+            val a = buildGlyphs(lock, type.lockClock, hours, minutes, type.onePlusRedEnabled)
+            val b = buildGlyphs(home, type.homeClock, hours, minutes, type.onePlusRedEnabled)
+            firstMorph = if (a.first != null && b.first != null) MorphPath(a.first, b.first) else null
+            hoursMorph = MorphPath(a.hours, b.hours)
+            minutesMorph = MorphPath(a.minutes, b.minutes)
+            // clockPaint ainda está configurado com a fonte da Home
+            colonSource.rewind()
+            clockPaint.getTextPath(":", 0, 1, -clockPaint.measureText(":") * 0.5f, 0f, colonSource)
+            colonSource.computeBounds(partBounds, true)
+            colonPivotY = partBounds.centerY()
+            colonFontPx = home.fontSizePx
+            morphLock = lock
+            morphHome = home
+            morphRed = type.onePlusRedEnabled
+        }
+        digitsBounds.setEmpty()
+        listOfNotNull(firstMorph, hoursMorph, minutesMorph).forEach {
+            it.update(mix)
+            it.out.computeBounds(partBounds, true)
+            digitsBounds.union(partBounds)
+        }
+    }
+
+    private fun resolveCachedGeometry(
+        cfg: ClockScreenTransform,
+        isHome: Boolean,
+        width: Float,
+        height: Float,
+        refScale: Float,
+        sideMargin: Float,
+        hours: String,
+        minutes: String,
+        dateText: String,
+        secondsText: String,
+        showDate: Boolean,
+        showSeconds: Boolean,
+        fontId: String,
+        animating: Boolean,
+    ): ScreenClockGeometry {
+        val key = GeomCacheKey(
+            isHome = isHome,
+            layout = cfg.layout,
+            fontSizeSp = cfg.fontSizeSp,
+            letterSpacingEm = cfg.letterSpacingEm,
+            lineHeightFactor = cfg.lineHeightFactor,
+            positionX = cfg.positionX,
+            positionY = cfg.positionY,
+            axisValues = cfg.axisValues,
+            width = width,
+            height = height,
+            hours = hours,
+            minutes = minutes,
+            dateText = dateText,
+            secondsText = secondsText,
+            showDate = showDate,
+            showSeconds = showSeconds,
+            fontId = fontId,
+        )
+        if (isHome) {
+            val cached = cachedHomeGeom
+            if (cached != null && cachedHomeGeomKey == key) return cached
+        } else {
+            val cached = cachedLockGeom
+            if (cached != null && cachedLockGeomKey == key) return cached
+        }
+
+        val computed = computeLayoutGeometry(
+            cfg = cfg,
+            isHome = isHome,
+            width = width,
+            height = height,
+            refScale = refScale,
+            sideMargin = sideMargin,
+            hours = hours,
+            minutes = minutes,
+            dateText = dateText,
+            secondsText = secondsText,
+            showDate = showDate,
+            showSeconds = showSeconds,
+            animating = animating,
+        )
+        if (isHome) {
+            cachedHomeGeomKey = key
+            cachedHomeGeom = computed
+        } else {
+            cachedLockGeomKey = key
+            cachedLockGeom = computed
+        }
+        return computed
     }
 
     private fun computeLayoutGeometry(
@@ -647,7 +872,7 @@ class WallpaperRenderer(
         clockPaint.textSize = (cfg.fontSizeSp * refScale).coerceAtLeast(24f)
         clockPaint.letterSpacing = cfg.letterSpacingEm
         clockPaint.textAlign = Paint.Align.CENTER
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetVar != null) {
             clockPaint.setFontVariationSettings(targetVar)
         }
 
@@ -816,6 +1041,7 @@ class WallpaperRenderer(
         width: Float,
         height: Float,
         plan: ClockLayoutPlan,
+        sourceKey: String,
         sourceBitmap: Bitmap?,
         screenConfig: WallpaperScreenConfig,
         effectiveScale: Float,
@@ -823,6 +1049,7 @@ class WallpaperRenderer(
         effectiveDimAmount: Float,
         blurOffsetX: Float,
         blurOffsetY: Float,
+        parallaxActive: Boolean,
         frostedGlassEnabled: Boolean,
         blurLevel: Int,
         glassOpacity: Float,
@@ -830,52 +1057,62 @@ class WallpaperRenderer(
         edgeLightIntensity: Float,
         outClockBounds: RectF?,
     ) {
-        clockPaint.typeface = plan.resolvedTypeface
-        clockPaint.textSize = plan.fontSizePx
-        clockPaint.letterSpacing = plan.letterSpacing
-        clockPaint.textAlign = Paint.Align.CENTER
-        clockPaint.xfermode = null
-        clockPaint.shader = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            clockPaint.setFontVariationSettings(plan.variationSettings)
+        val glassBg = if (frostedGlassEnabled && sourceBitmap != null) {
+            WallpaperBlurCache.getOrRequestBlur(
+                sourceKey, sourceBitmap, max(effectiveBgBlur, blurLevel).coerceIn(2, 28), forClockGlass = true,
+            )
+        } else null
+
+        fun paintGlyph(path: Path, color: Int, alpha: Float) {
+            if (alpha <= 0.01f) return
+            morphPaint.shader = null
+            morphPaint.style = Paint.Style.FILL
+            // sombra barata (cópia deslocada)
+            morphPaint.color = Color.argb((plan.shadowAlpha * alpha).roundToInt(), 0, 0, 0)
+            canvas.save()
+            canvas.translate(0f, plan.fontSizePx * 0.016f)
+            canvas.drawPath(path, morphPaint)
+            canvas.restore()
+
+            if (!frostedGlassEnabled) {
+                morphPaint.color = withAlpha(color, alpha)
+                canvas.drawPath(path, morphPaint)
+                return
+            }
+            if (glassBg != null) {
+                canvas.save()
+                canvas.clipPath(path)
+                imagePaint.alpha = (255 * alpha).roundToInt()
+                drawCenterCrop(canvas, glassBg, width, height, effectiveScale, blurOffsetX, blurOffsetY)
+                imagePaint.alpha = 255
+                canvas.restore()
+            }
+            val tint = blendColors(color, cachedSampledAccentColor, 0.30f)
+            morphPaint.color = withAlpha(tint, glassOpacity * alpha)
+            canvas.drawPath(path, morphPaint)
+            // contorno: brilho da borda e suavização do recorte
+            morphPaint.style = Paint.Style.STROKE
+            morphPaint.strokeWidth = max(1.5f, plan.fontSizePx * 0.006f)
+            val rim = if (edgeLightEnabled) edgeLightIntensity else 0.25f
+            morphPaint.color = withAlpha(blendColors(tint, Color.WHITE, 0.7f), rim * alpha)
+            canvas.drawPath(path, morphPaint)
         }
 
-        if (frostedGlassEnabled) {
-            drawFrostedGlassDigits(
-                canvas = canvas,
-                width = width,
-                height = height,
-                plan = plan,
-                sourceBitmap = sourceBitmap,
-                screenConfig = screenConfig,
-                effectiveScale = effectiveScale,
-                effectiveBgBlur = effectiveBgBlur,
-                effectiveDimAmount = effectiveDimAmount,
-                blurOffsetX = blurOffsetX,
-                blurOffsetY = blurOffsetY,
-                blurLevel = blurLevel,
-                glassOpacity = glassOpacity,
-                edgeLightEnabled = edgeLightEnabled,
-                edgeLightIntensity = edgeLightIntensity,
-            )
-        } else {
-            clockPaint.setShadowLayer(
-                plan.fontSizePx * 0.05f,
-                0f,
-                plan.fontSizePx * 0.016f,
-                Color.argb(plan.shadowAlpha, 0, 0, 0),
-            )
-            drawClockDigits(
-                canvas = canvas,
-                plan = plan,
-                baseColor = plan.clockBaseColor,
-                onePlusRedColor = ONEPLUS_RED,
-                applyColonAlpha = true,
-                paint = clockPaint,
-            )
+        firstMorph?.let { paintGlyph(it.out, ONEPLUS_RED, 1f) }
+        hoursMorph?.let { paintGlyph(it.out, plan.clockBaseColor, 1f) }
+        minutesMorph?.let { paintGlyph(it.out, plan.clockBaseColor, 1f) }
+        if (plan.colonAlpha > 0.01f) {
+            colonMatrix.setTranslate(0f, -colonPivotY)
+            colonMatrix.postScale(plan.colonScaleX, plan.colonScaleY)
+            colonMatrix.postTranslate(plan.colonCenterX, plan.colonBaseline + colonPivotY)
+            colonSource.transform(colonMatrix, colonOut)
+            // escala o ':' do tamanho da Home para o tamanho atual
+            val k = plan.fontSizePx / colonFontPx
+            colonMatrix.setScale(k, k, plan.colonCenterX, plan.colonBaseline)
+            colonOut.transform(colonMatrix)
+            paintGlyph(colonOut, plan.clockBaseColor, plan.colonAlpha)
         }
 
-        // Date and seconds remain crisp, sharp metadata text gliding smoothly between screen layouts
         metaPaint.textAlign = Paint.Align.CENTER
         metaPaint.textSize = plan.metaSizePx
         metaPaint.letterSpacing = plan.metaLetterSpacing
@@ -916,346 +1153,6 @@ class WallpaperRenderer(
      * 5. Razor-thin warm luminous contour along the exact glyph edges (clipped inside via
      *    SRC_ATOP + a whisper-subtle outer specular pass).
      */
-    private fun drawFrostedGlassDigits(
-        canvas: Canvas,
-        width: Float,
-        height: Float,
-        plan: ClockLayoutPlan,
-        sourceBitmap: Bitmap?,
-        screenConfig: WallpaperScreenConfig,
-        effectiveScale: Float,
-        effectiveBgBlur: Int,
-        effectiveDimAmount: Float,
-        blurOffsetX: Float,
-        blurOffsetY: Float,
-        blurLevel: Int,
-        glassOpacity: Float,
-        edgeLightEnabled: Boolean,
-        edgeLightIntensity: Float,
-    ) {
-        val wallpaperHarmonizedFill = blendColors(plan.clockBaseColor, cachedSampledAccentColor, 0.36f)
-        val glassTopColor = withAlpha(blendColors(wallpaperHarmonizedFill, WARM_SPECULAR_WHITE, 0.28f), (glassOpacity * 1.10f).coerceIn(0.15f, 0.96f))
-        val glassBottomColor = withAlpha(wallpaperHarmonizedFill, (glassOpacity * 0.88f).coerceIn(0.12f, 0.92f))
-        val tintedRedColor = withAlpha(ONEPLUS_RED, glassOpacity)
-
-        val rimBase = liftColorForRimLight(cachedSampledAccentColor)
-        val rimTopColor = blendColors(rimBase, WARM_RIM_PEACH, 0.30f)
-        val rimBottomColor = blendColors(rimBase, wallpaperHarmonizedFill, 0.38f)
-
-        val gradTop = plan.digitsTop
-        val gradBottom = (plan.digitsBottom).coerceAtLeast(gradTop + 1f)
-        val glassShader = LinearGradient(
-            0f, gradTop, 0f, gradBottom,
-            intArrayOf(glassTopColor, glassBottomColor),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-
-        clockPaint.clearShadowLayer()
-        clockPaint.xfermode = null
-        clockPaint.shader = null
-
-        val useRimLight = edgeLightEnabled && edgeLightIntensity > 0.01f
-        val rimShader = if (useRimLight) {
-            LinearGradient(
-                0f, gradTop, 0f, gradBottom,
-                intArrayOf(rimTopColor, rimBottomColor),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        } else {
-            null
-        }
-
-        if (sourceBitmap == null) {
-            clockPaint.shader = glassShader
-            try {
-                drawClockDigits(
-                    canvas = canvas,
-                    plan = plan,
-                    baseColor = Color.WHITE,
-                    onePlusRedColor = tintedRedColor,
-                    applyColonAlpha = true,
-                    paint = clockPaint,
-                )
-            } finally {
-                clockPaint.shader = null
-            }
-            if (useRimLight && rimShader != null) {
-                drawLuminousContour(canvas, plan, rimShader, edgeLightIntensity, innerPass = false)
-            }
-            return
-        }
-
-        // Tiny anti-aliasing overhang guard for offscreen buffer bounds only (never expands visible blur)
-        val aaGuard = max(10f, plan.fontSizePx * 0.09f)
-        glassLayerBounds.set(
-            (plan.digitsLeft - aaGuard).coerceAtLeast(0f),
-            (plan.digitsTop - aaGuard).coerceAtLeast(0f),
-            (plan.digitsRight + aaGuard).coerceAtMost(width),
-            (plan.digitsBottom + aaGuard).coerceAtMost(height),
-        )
-        if (glassLayerBounds.width() <= 1f || glassLayerBounds.height() <= 1f) return
-
-        val effectiveClockBlur = max(effectiveBgBlur, blurLevel).coerceIn(2, 28)
-        val blurredClockBg = resolveClockBlurredBitmap(sourceBitmap, effectiveClockBlur)
-
-        val layerCount = canvas.saveLayer(glassLayerBounds, null)
-        try {
-            // Step A: Razor-sharp native anti-aliased glyph mask (colon scales alpha smoothly)
-            drawClockDigits(
-                canvas = canvas,
-                plan = plan,
-                baseColor = Color.WHITE,
-                onePlusRedColor = Color.WHITE,
-                applyColonAlpha = true,
-                paint = clockPaint,
-            )
-
-            // Step B: Clip real blurred wallpaper strictly inside the exact glyph silhouettes
-            imagePaint.alpha = 255
-            applyBrightnessContrast(screenConfig.effects.brightness, screenConfig.effects.contrast)
-            imagePaint.xfermode = srcInXfermode
-            try {
-                drawCenterCrop(
-                    canvas = canvas,
-                    bitmap = blurredClockBg,
-                    dstWidth = width,
-                    dstHeight = height,
-                    userScale = effectiveScale,
-                    offsetX = blurOffsetX,
-                    offsetY = blurOffsetY,
-                )
-            } finally {
-                imagePaint.xfermode = null
-            }
-
-            // Step B2: Match wallpaper dim inside the glass so brightness stays natural
-            if (effectiveDimAmount > 0.005f) {
-                overlayPaint.shader = null
-                overlayPaint.colorFilter = null
-                overlayPaint.color = Color.argb(
-                    (effectiveDimAmount.coerceIn(0f, 0.85f) * 255f).roundToInt(),
-                    8,
-                    10,
-                    14,
-                )
-                overlayPaint.xfermode = srcAtopXfermode
-                try {
-                    canvas.drawRect(glassLayerBounds, overlayPaint)
-                } finally {
-                    overlayPaint.xfermode = null
-                }
-            }
-
-            // Step C: Subtle wallpaper-harmonized translucent glass fill (preserves exact glyph edges)
-            clockPaint.xfermode = srcAtopXfermode
-            clockPaint.shader = glassShader
-            try {
-                drawClockDigits(
-                    canvas = canvas,
-                    plan = plan,
-                    baseColor = Color.WHITE,
-                    onePlusRedColor = tintedRedColor,
-                    applyColonAlpha = false,
-                    paint = clockPaint,
-                )
-            } finally {
-                clockPaint.shader = null
-                clockPaint.xfermode = null
-            }
-
-            // Step D: Razor-thin warm luminous inner contour clipped cleanly by the exact glyph alpha
-            if (useRimLight && rimShader != null) {
-                drawLuminousContour(canvas, plan, rimShader, edgeLightIntensity, innerPass = true)
-            }
-        } finally {
-            canvas.restoreToCount(layerCount)
-        }
-
-        // Step E: Whisper-subtle outer specular edge so luminous contours catch light in deep shadows
-        if (useRimLight && rimShader != null) {
-            drawLuminousContour(canvas, plan, rimShader, edgeLightIntensity, innerPass = false)
-        }
-    }
-
-    private fun drawLuminousContour(
-        canvas: Canvas,
-        plan: ClockLayoutPlan,
-        rimShader: LinearGradient,
-        intensity: Float,
-        innerPass: Boolean,
-    ) {
-        rimPaint.typeface = plan.resolvedTypeface
-        rimPaint.textSize = plan.fontSizePx
-        rimPaint.letterSpacing = plan.letterSpacing
-        rimPaint.textAlign = Paint.Align.CENTER
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            rimPaint.setFontVariationSettings(plan.variationSettings)
-        }
-        rimPaint.shader = rimShader
-        // Consistent refined contour thickness across clock sizes (never thick stroke or neon glow)
-        val visualEdgePx = (plan.fontSizePx * 0.0115f).coerceIn(1.0f, 3.0f)
-        if (innerPass) {
-            // Outer half is clipped off by SRC_ATOP, leaving exactly visualEdgePx strictly inside the glyph
-            rimPaint.strokeWidth = visualEdgePx * 2.0f
-            rimPaint.xfermode = srcAtopXfermode
-            rimPaint.alpha = (210f * intensity).roundToInt().coerceIn(0, 220)
-        } else {
-            rimPaint.strokeWidth = (visualEdgePx * 0.72f).coerceIn(0.75f, 1.6f)
-            rimPaint.xfermode = null
-            rimPaint.alpha = (76f * intensity).roundToInt().coerceIn(0, 92)
-        }
-
-        try {
-            val baseColor = Color.argb(rimPaint.alpha, 255, 255, 255)
-            val redRimColor = if (plan.onePlusRed) {
-                Color.argb(rimPaint.alpha, 255, 110, 120)
-            } else {
-                baseColor
-            }
-            drawClockDigits(
-                canvas = canvas,
-                plan = plan,
-                baseColor = baseColor,
-                onePlusRedColor = redRimColor,
-                applyColonAlpha = !innerPass,
-                paint = rimPaint,
-            )
-        } finally {
-            rimPaint.shader = null
-            rimPaint.xfermode = null
-            rimPaint.alpha = 255
-        }
-    }
-
-    private fun drawClockDigits(
-        canvas: Canvas,
-        plan: ClockLayoutPlan,
-        baseColor: Int,
-        onePlusRedColor: Int,
-        applyColonAlpha: Boolean,
-        paint: Paint,
-    ) {
-        drawClockTextCentered(
-            canvas = canvas,
-            text = plan.hoursText,
-            centerX = plan.hoursCenterX,
-            baseline = plan.hoursBaseline,
-            baseColor = baseColor,
-            onePlusRed = plan.onePlusRed,
-            onePlusRedColor = onePlusRedColor,
-            paint = paint,
-        )
-        if (plan.colonAlpha > 0.01f) {
-            drawMorphingColon(
-                canvas = canvas,
-                centerX = plan.colonCenterX,
-                baseline = plan.colonBaseline,
-                scaleX = plan.colonScaleX,
-                scaleY = plan.colonScaleY,
-                alphaFactor = if (applyColonAlpha) plan.colonAlpha else 1f,
-                baseColor = baseColor,
-                paint = paint,
-            )
-        }
-        drawClockTextCentered(
-            canvas = canvas,
-            text = plan.minutesText,
-            centerX = plan.minutesCenterX,
-            baseline = plan.minutesBaseline,
-            baseColor = baseColor,
-            onePlusRed = false,
-            onePlusRedColor = onePlusRedColor,
-            paint = paint,
-        )
-    }
-
-    /**
-     * Draws clock text centered around [centerX] with optional OnePlus Red accent on leading '1'.
-     */
-    private fun drawClockTextCentered(
-        canvas: Canvas,
-        text: String,
-        centerX: Float,
-        baseline: Float,
-        baseColor: Int,
-        onePlusRed: Boolean,
-        onePlusRedColor: Int = ONEPLUS_RED,
-        paint: Paint,
-    ) {
-        val savedShader = paint.shader
-        if (!onePlusRed || text.isEmpty() || text[0] != '1') {
-            paint.textAlign = Paint.Align.CENTER
-            paint.color = baseColor
-            canvas.drawText(text, centerX, baseline, paint)
-            return
-        }
-
-        val widths = FloatArray(text.length)
-        paint.getTextWidths(text, widths)
-        val totalWidth = widths.sum()
-        val startX = centerX - totalWidth * 0.5f
-
-        val savedAlign = paint.textAlign
-        paint.textAlign = Paint.Align.LEFT
-
-        // Leading '1' in iconic OnePlus Red (flat color so red accent stays faithful even with glass shader)
-        paint.shader = null
-        paint.color = onePlusRedColor
-        canvas.drawText(text, 0, 1, startX, baseline, paint)
-
-        // Remaining digits restore the normal/glass shader & color
-        if (text.length > 1) {
-            paint.shader = savedShader
-            paint.color = baseColor
-            canvas.drawText(text, 1, text.length, startX + widths[0], baseline, paint)
-        }
-
-        paint.shader = savedShader
-        paint.textAlign = savedAlign
-        paint.color = baseColor
-    }
-
-    private fun drawMorphingColon(
-        canvas: Canvas,
-        centerX: Float,
-        baseline: Float,
-        scaleX: Float,
-        scaleY: Float,
-        alphaFactor: Float,
-        baseColor: Int,
-        paint: Paint,
-    ) {
-        paint.getTextBounds(":", 0, 1, colonRect)
-        val pivotY = baseline + (colonRect.top + colonRect.bottom) * 0.5f
-        val targetAlpha = (Color.alpha(baseColor) * alphaFactor.coerceIn(0f, 1f)).roundToInt()
-
-        val savedAlign = paint.textAlign
-        val savedColor = paint.color
-        val savedAlpha = paint.alpha
-        paint.textAlign = Paint.Align.CENTER
-        paint.color = Color.argb(
-            targetAlpha,
-            Color.red(baseColor),
-            Color.green(baseColor),
-            Color.blue(baseColor),
-        )
-        if (paint.shader != null) {
-            paint.alpha = targetAlpha
-        }
-
-        canvas.save()
-        canvas.translate(centerX, pivotY)
-        canvas.scale(scaleX, scaleY)
-        canvas.drawText(":", 0f, baseline - pivotY, paint)
-        canvas.restore()
-
-        paint.textAlign = savedAlign
-        paint.color = savedColor
-        paint.alpha = savedAlpha
-    }
-
     private fun withAlpha(color: Int, alpha: Float): Int = Color.argb(
         (alpha.coerceIn(0f, 1f) * 255f).roundToInt(),
         Color.red(color),
@@ -1274,11 +1171,10 @@ class WallpaperRenderer(
     }
 
     private fun liftColorForRimLight(sampleColor: Int): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(sampleColor, hsv)
-        hsv[1] = hsv[1].coerceIn(0.18f, 0.58f)
-        hsv[2] = hsv[2].coerceAtLeast(0.95f)
-        return Color.HSVToColor(hsv)
+        Color.colorToHSV(sampleColor, hsvScratch)
+        hsvScratch[1] = hsvScratch[1].coerceIn(0.18f, 0.58f)
+        hsvScratch[2] = hsvScratch[2].coerceAtLeast(0.95f)
+        return Color.HSVToColor(hsvScratch)
     }
 
     private fun smoothStep(edge0: Float, edge1: Float, x: Float): Float {
@@ -1310,6 +1206,10 @@ class WallpaperRenderer(
     private fun applyBrightnessContrast(brightness: Float, contrast: Float) {
         val c = contrast.coerceIn(0.4f, 2.0f)
         val b = brightness.coerceIn(0.25f, 1.8f)
+        if (cachedColorFilter != null && cachedFilterBrightness == b && cachedFilterContrast == c) {
+            imagePaint.colorFilter = cachedColorFilter
+            return
+        }
         val scale = c * b
         val translate = 128f * (1f - c)
         colorMatrix.set(
@@ -1320,7 +1220,11 @@ class WallpaperRenderer(
                 0f, 0f, 0f, 1f, 0f,
             ),
         )
-        imagePaint.colorFilter = ColorMatrixColorFilter(colorMatrix)
+        val filter = ColorMatrixColorFilter(colorMatrix)
+        cachedFilterBrightness = b
+        cachedFilterContrast = c
+        cachedColorFilter = filter
+        imagePaint.colorFilter = filter
     }
 
     private fun drawCenterCrop(
@@ -1375,10 +1279,9 @@ class WallpaperRenderer(
             null
         }
 
-        cachedBlurKey = null
-        cachedBlurredBitmap = null
-        cachedClockBlurKey = null
-        cachedClockBlurredBitmap = null
+        cachedGlassCompositeKey = null
+        cachedGlassCompositeBitmap?.recycle()
+        cachedGlassCompositeBitmap = null
         cachedForegroundKey = null
         cachedForegroundBitmap?.recycle()
         cachedForegroundBitmap = null
@@ -1390,8 +1293,8 @@ class WallpaperRenderer(
     }
 
     private fun resolveDepthBitmap(config: WallpaperScreenConfig, revision: Int): Bitmap? {
-        val wpKey = depthMapStore.resolveWallpaperKey(config) ?: return null
-        val cacheKey = "$wpKey|rev:$revision"
+        // cachedSourceKey já identifica a imagem (inclui lastModified).
+        val cacheKey = "$cachedSourceKey|rev:$revision"
         if (cacheKey == cachedDepthKey) {
             val existing = cachedDepthBitmap
             if (existing == null || !existing.isRecycled) return existing
@@ -1496,85 +1399,6 @@ class WallpaperRenderer(
         } catch (_: OutOfMemoryError) {
             decodeSampledResource(resId, 1080, 2376)
         }
-    }
-
-    private fun resolveBlurredBitmap(source: Bitmap, radius: Int): Bitmap {
-        val key = "$cachedSourceKey|blur:$radius"
-        if (key == cachedBlurKey && cachedBlurredBitmap != null && cachedBlurredBitmap?.isRecycled == false) {
-            return cachedBlurredBitmap!!
-        }
-
-        val targetW = (source.width / 4).coerceIn(96, 280)
-        val targetH = ((source.height.toFloat() / source.width.toFloat()) * targetW).roundToInt().coerceIn(120, 560)
-        val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
-        val blurred = fastBoxBlur(scaled, (radius / 2).coerceIn(1, 14), passes = 3)
-        if (scaled != blurred) scaled.recycle()
-
-        cachedBlurKey = key
-        cachedBlurredBitmap = blurred
-        return blurred
-    }
-
-    private fun fastBoxBlur(src: Bitmap, radius: Int, passes: Int): Bitmap {
-        val w = src.width
-        val h = src.height
-        val pix = IntArray(w * h)
-        src.getPixels(pix, 0, w, 0, 0, w, h)
-        val tmp = IntArray(w * h)
-
-        repeat(passes) {
-            for (y in 0 until h) {
-                val row = y * w
-                var rSum = 0
-                var gSum = 0
-                var bSum = 0
-                var count = 0
-                for (i in -radius..radius) {
-                    val x = i.coerceIn(0, w - 1)
-                    val c = pix[row + x]
-                    rSum += (c shr 16) and 0xFF
-                    gSum += (c shr 8) and 0xFF
-                    bSum += c and 0xFF
-                    count++
-                }
-                for (x in 0 until w) {
-                    tmp[row + x] = Color.rgb(rSum / count, gSum / count, bSum / count)
-                    val removeX = (x - radius).coerceIn(0, w - 1)
-                    val addX = (x + radius + 1).coerceIn(0, w - 1)
-                    val cRem = pix[row + removeX]
-                    val cAdd = pix[row + addX]
-                    rSum += ((cAdd shr 16) and 0xFF) - ((cRem shr 16) and 0xFF)
-                    gSum += ((cAdd shr 8) and 0xFF) - ((cRem shr 8) and 0xFF)
-                    bSum += (cAdd and 0xFF) - (cRem and 0xFF)
-                }
-            }
-            for (x in 0 until w) {
-                var rSum = 0
-                var gSum = 0
-                var bSum = 0
-                var count = 0
-                for (i in -radius..radius) {
-                    val y = i.coerceIn(0, h - 1)
-                    val c = tmp[y * w + x]
-                    rSum += (c shr 16) and 0xFF
-                    gSum += (c shr 8) and 0xFF
-                    bSum += c and 0xFF
-                    count++
-                }
-                for (y in 0 until h) {
-                    pix[y * w + x] = Color.rgb(rSum / count, gSum / count, bSum / count)
-                    val removeY = (y - radius).coerceIn(0, h - 1)
-                    val addY = (y + radius + 1).coerceIn(0, h - 1)
-                    val cRem = tmp[removeY * w + x]
-                    val cAdd = tmp[addY * w + x]
-                    rSum += ((cAdd shr 16) and 0xFF) - ((cRem shr 16) and 0xFF)
-                    gSum += ((cAdd shr 8) and 0xFF) - ((cRem shr 8) and 0xFF)
-                    bSum += (cAdd and 0xFF) - (cRem and 0xFF)
-                }
-            }
-        }
-
-        return Bitmap.createBitmap(pix, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun ensureGrainShader() {
@@ -1713,40 +1537,18 @@ class WallpaperRenderer(
         return inSampleSize
     }
 
-    private fun resolveClockBlurredBitmap(source: Bitmap, radius: Int): Bitmap {
-        val key = "$cachedSourceKey|clockBlur:$radius"
-        if (key == cachedClockBlurKey && cachedClockBlurredBitmap != null && cachedClockBlurredBitmap?.isRecycled == false) {
-            return cachedClockBlurredBitmap!!
-        }
-
-        // True wallpaper blur scaling clearly across the slider range (2 = gentle focus, 28 = rich bokeh)
-        val maxTargetW = when {
-            radius <= 4 -> 480
-            radius <= 10 -> 360
-            radius <= 18 -> 300
-            else -> 220
-        }
-        val targetW = (source.width / 3).coerceIn(140, maxTargetW)
-        val targetH = ((source.height.toFloat() / source.width.toFloat()) * targetW).roundToInt().coerceIn(160, 960)
-        val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
-        val kernelRadius = ((radius / 28f) * 14f + 2f).roundToInt().coerceIn(2, 16)
-        val blurred = fastBoxBlur(scaled, kernelRadius, passes = 3)
-        if (scaled != blurred) scaled.recycle()
-
-        val previous = cachedClockBlurredBitmap
-        cachedClockBlurKey = key
-        cachedClockBlurredBitmap = blurred
-        if (previous != null && previous !== blurred) {
-            previous.recycle()
-        }
-        return blurred
-    }
-
     fun release() {
-        cachedBlurredBitmap?.recycle()
-        cachedBlurredBitmap = null
-        cachedClockBlurredBitmap?.recycle()
-        cachedClockBlurredBitmap = null
+        cachedGlassCompositeKey = null
+        cachedGlassCompositeBitmap?.recycle()
+        cachedGlassCompositeBitmap = null
+        cachedLockGeomKey = null
+        cachedLockGeom = null
+        cachedHomeGeomKey = null
+        cachedHomeGeom = null
+        cachedGlassShader = null
+        cachedRimShader = null
+        cachedVignetteShader = null
+        cachedColorFilter = null
         cachedForegroundBitmap?.recycle()
         cachedForegroundBitmap = null
         cachedDepthBitmap?.recycle()

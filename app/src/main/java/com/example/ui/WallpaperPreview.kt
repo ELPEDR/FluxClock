@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +83,7 @@ import com.example.model.ScreenTarget
 import com.example.model.WallpaperScreenConfig
 import com.example.model.WallpaperSettingsState
 import com.example.typography.TypographyEngine
+import com.example.wallpaper.WallpaperBlurCache
 import com.example.wallpaper.WallpaperRenderer
 
 /**
@@ -136,6 +138,14 @@ fun WallpaperPreview(
                 tiltY = 0f
             }
         }
+    }
+
+    var blurRevision by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(Unit) {
+        val listener: () -> Unit = { blurRevision++ }
+        WallpaperBlurCache.addListener(listener)
+        onDispose { WallpaperBlurCache.removeListener(listener) }
     }
 
     DisposableEffect(renderer) {
@@ -290,6 +300,10 @@ fun WallpaperPreview(
             val homeChromeScale = 1.12f - 0.12f * homeChromeAlpha
 
             Canvas(modifier = Modifier.fillMaxSize()) {
+                // Read blurRevision in the draw phase so only the Canvas redraws when async blur lands
+                @Suppress("UNUSED_VARIABLE")
+                val latestBlurRevision = blurRevision
+
                 // Always render the clock on BOTH Lock Screen and Home Screen previews
                 drawIntoCanvas { composeCanvas ->
                     renderer.drawFrame(

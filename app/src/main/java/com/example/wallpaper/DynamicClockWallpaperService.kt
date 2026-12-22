@@ -74,6 +74,17 @@ class DynamicClockWallpaperService : WallpaperService() {
         private var choreographerScheduled = false
         private var hwCanvasFailedCount = 0
 
+        private var frameTimeNanos = 0L
+
+        // Detecta o desbloqueio antes do broadcast USER_PRESENT, que pode atrasar.
+        private val keyguardWatch: Runnable = object : Runnable {
+            override fun run() {
+                if (!canRender() || currentTarget != ScreenTarget.LOCK_SCREEN) return
+                if (!isLockedNow()) queueOrStartUnlock(SystemClock.elapsedRealtime())
+                else handler.postDelayed(this, 32L)
+            }
+        }
+
         private var tiltX = 0f
         private var tiltY = 0f
 
@@ -84,6 +95,12 @@ class DynamicClockWallpaperService : WallpaperService() {
             requestDrawNow()
         }
 
+        private val blurReadyListener: () -> Unit = {
+            if (canRender()) {
+                requestDrawNow()
+            }
+        }
+
         private val keyguardManager by lazy {
             applicationContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         }
@@ -92,7 +109,8 @@ class DynamicClockWallpaperService : WallpaperService() {
             applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         }
 
-        private val choreoCallback = Choreographer.FrameCallback {
+        private val choreoCallback = Choreographer.FrameCallback { time ->
+            frameTimeNanos = time
             choreographerScheduled = false
             if (canRender()) {
                 drawNextFrame(fromChoreographer = true)
@@ -172,6 +190,7 @@ class DynamicClockWallpaperService : WallpaperService() {
             animationController.snapTo(currentTarget)
 
             registerScreenReceiver()
+            WallpaperBlurCache.addListener(blurReadyListener)
 
             scope.launch {
                 repository.settingsFlow.collectLatest { state ->
@@ -208,6 +227,9 @@ class DynamicClockWallpaperService : WallpaperService() {
             surfaceValid = holder != null
             surfaceWidth = width
             surfaceHeight = height
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && holder?.surface?.isValid == true) {
+                holder.surface.setFrameRate(120f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
             hwCanvasFailedCount = 0
             if (canRender()) {
                 syncTargetWithKeyguard(SystemClock.elapsedRealtime())
@@ -259,6 +281,7 @@ class DynamicClockWallpaperService : WallpaperService() {
             surfaceValid = false
             screenOffAnimating = false
             pauseRenderingAndSensors()
+            WallpaperBlurCache.removeListener(blurReadyListener)
             unregisterScreenReceiver()
             scope.cancel()
             renderer.release()
@@ -313,6 +336,7 @@ class DynamicClockWallpaperService : WallpaperService() {
 
         private fun cancelScheduledCallbacks() {
             handler.removeCallbacks(idleTickRunnable)
+            handler.removeCallbacks(keyguardWatch)
             if (choreographerScheduled) {
                 choreographer.removeFrameCallback(choreoCallback)
                 choreographerScheduled = false
@@ -386,15 +410,14 @@ class DynamicClockWallpaperService : WallpaperService() {
         private fun drawNextFrame(fromChoreographer: Boolean) {
             if (!canRender()) return
             val holder = surfaceHolder ?: return
-            val elapsedNow = SystemClock.elapsedRealtime()
+            // usa o instante do vsync para o movimento não tremer
+            val lagMs = if (fromChoreographer) (System.nanoTime() - frameTimeNanos) / 1_000_000L else 0L
+            val elapsedNow = SystemClock.elapsedRealtime() - lagMs
             val wallNow = System.currentTimeMillis()
             var stillAnimating = false
 
             try {
-                val metadata = typographyEngine.ensureFontLoaded(
-                    importedFontPath = latestState.typography.importedFontPath,
-                    importedFontFileName = latestState.typography.importedFontFileName,
-                )
+                val metadata = typographyEngine.getCurrentMetadata()
 
                 val animFrame = animationController.computeFrame(
                     nowMs = elapsedNow,
@@ -433,6 +456,10 @@ class DynamicClockWallpaperService : WallpaperService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Recovered from wallpaper draw error", e)
             } finally {
+                handler.removeCallbacks(keyguardWatch)
+                if (currentTarget == ScreenTarget.LOCK_SCREEN && screenInteractive && isLockedNow()) {
+                    handler.postDelayed(keyguardWatch, 32L)
+                }
                 if (screenOffAnimating && !stillAnimating) {
                     // Screen-off spring finished cleanly — now stop rendering until wake
                     screenOffAnimating = false

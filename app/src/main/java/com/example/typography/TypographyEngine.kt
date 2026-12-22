@@ -31,14 +31,17 @@ class TypographyEngine(private val context: Context) {
     private var activeMetadata: FontMetadata? = null
     private var baseTypeface: Typeface = Typeface.DEFAULT
 
-    private val variationCache = LruCache<String, Typeface>(64)
+    private val variationCache = LruCache<String, Typeface>(96)
+
+    // AssetManager.list() é lento: consulta uma única vez.
+    private val bundledOppoAsset: String? by lazy { findBundledOppoFontAsset() }
 
     fun ensureFontLoaded(
         importedFontPath: String?,
         importedFontFileName: String?,
     ): FontMetadata {
         val candidateFile = importedFontPath?.let { File(it) }?.takeIf { it.exists() && it.canRead() }
-        val bundledOppoPath = findBundledOppoFontAsset()
+        val bundledOppoPath = bundledOppoAsset
 
         val desiredKey = when {
             candidateFile != null -> "file:${candidateFile.absolutePath}:${candidateFile.lastModified()}"
@@ -140,6 +143,8 @@ class TypographyEngine(private val context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val metadata = getCurrentMetadata()
         if (!metadata.isVariable) return null
+        // Fonte de arquivo/asset: resolveTypeface() já aplica os eixos.
+        if (activeFile != null || activeAssetPath != null) return null
         val pairs = metadata.axes.map { spec ->
             val raw = (axisValues[spec.tag] ?: spec.defaultValue)
                 .coerceIn(spec.minValue, spec.maxValue)
