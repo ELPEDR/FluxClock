@@ -122,4 +122,13 @@
     <string name="photo_import_error">Could not import selected photo</string>
     <string name="cd_preview_phone">Live wallpaper preview inside smartphone frame</string>
     <string name="cd_toggle_preview_motion">Toggle typography transition preview</string>
+
+    <!-- About dialog -->
+    <string name="action_about">About</string>
+    <string name="about_title">About FluxClock</string>
+    <string name="about_description">Dynamic typography &amp; depth live wallpaper inspired by ColorOS 17 Flux themes.</string>
+    <string name="about_created_by">Created by @s20fhype</string>
+    <string name="about_github_label">GitHub Repository</string>
+    <string name="about_tiktok_label">TikTok (@s20fhype)</string>
+    <string name="action_close">Close</string>
 </resources>
