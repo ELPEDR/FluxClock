@@ -8,7 +8,7 @@ An Android project focused on recreating the distinctive dynamic clock aesthetic
 
 <br>
 
-<img src="screenshots/Screenshot_FluxClock.jpg" width="85%" alt="FluxClock Main Interface">
+<img src="screenshots/Screenshot_FluxClock.jpg" width="50%" alt="FluxClock Main Interface">
 
 <br>
 
@@ -25,13 +25,13 @@ An Android project focused on recreating the distinctive dynamic clock aesthetic
 <div align="center">
 
 ### Main Interface
-<img src="screenshots/Screenshot_FluxClock.jpg" width="85%" alt="FluxClock Interface">
+<img src="screenshots/Screenshot_FluxClock.jpg" width="50%" alt="FluxClock Interface">
 
 ### Home Screen
-<img src="screenshots/Screenshot_Home.jpg" width="85%" alt="FluxClock Home Screen">
+<img src="screenshots/Screenshot_Home.jpg" width="50%" alt="FluxClock Home Screen">
 
 ### Lock Screen
-<img src="screenshots/Screenshot_LockScreen.jpg" width="85%" alt="FluxClock Lock Screen">
+<img src="screenshots/Screenshot_LockScreen.jpg" width="50%" alt="FluxClock Lock Screen">
 
 </div>
 
