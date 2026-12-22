@@ -128,3 +128,9 @@ Third-party assets, including fonts, wallpapers, and icon packs, are not automat
 [ELPEDR / FluxClock](https://github.com/ELPEDR/FluxClock)
 
 </div>
+
+### Depth Estimation
+FluxClock uses **Depth Anything V2 Small** for depth estimation, enabling depth-aware visual effects.
+
+- Model: [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2)
+- Variant: Small
