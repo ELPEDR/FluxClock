@@ -101,6 +101,15 @@ The project combines AI-assisted development with manual testing, adjustments, a
 
 ---
 
+## ⚠️ Known Issues
+
+- **Android 13 and below:** The application may crash on devices running Android 13 or older. The cause is currently under investigation.
+- **Compatibility:** Android 14 or newer is recommended for the best experience.
+
+These issues are known and will be investigated in future updates.
+
+---
+
 ## ⚠️ Disclaimer
 
 FluxClock is an independent, unofficial project.
