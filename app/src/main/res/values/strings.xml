@@ -1,0 +1,125 @@
+<resources>
+    <string name="app_name">FluxClock</string>
+    <string name="live_wallpaper_label">FluxClock Dynamic</string>
+    <string name="live_wallpaper_description">Animated variable typography clock wallpaper with curated backdrops, blur, contrast, and Material You color palettes.</string>
+
+    <!-- Top bar -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_apply">Apply</string>
+    <string name="tab_lock_screen">Lock screen</string>
+    <string name="tab_home_screen">Home screen</string>
+
+    <!-- Bottom carousel categories -->
+    <string name="category_match">Match</string>
+    <string name="category_wallpaper">Wallpaper</string>
+    <string name="category_depth">Depth</string>
+    <string name="category_effects">Effects</string>
+    <string name="category_colours">Colours</string>
+    <string name="category_typography">Typography</string>
+
+    <!-- Match category -->
+    <string name="match_lock_screen_title">Match lock screen</string>
+    <string name="match_lock_screen_desc">Synchronize home screen wallpaper, blur, and palette with your lock screen configuration.</string>
+    <string name="match_toggle_label">Link home to lock screen</string>
+    <string name="match_depth_hint">Note: Android allows live wallpapers on Home and Lock screens. Native system lock-screen widgets and depth layering remain managed by your device OEM.</string>
+    <string name="sync_now_button">Copy lock to home</string>
+
+    <!-- Wallpaper category -->
+    <string name="wallpaper_import">Import photo</string>
+    <string name="wallpaper_custom_badge">Custom</string>
+    <string name="wallpaper_dim_label">Dim overlay</string>
+    <string name="wallpaper_scale_label">Scale</string>
+    <string name="wallpaper_preset_crimson_peak">Crimson Peak</string>
+    <string name="wallpaper_preset_golden_ridge">Golden Ridge</string>
+    <string name="wallpaper_preset_alpine_jump">Alpine Jump</string>
+    <string name="wallpaper_preset_sunset_wave">Sunset Wave</string>
+    <string name="wallpaper_preset_deep_blue">Deep Blue</string>
+    <string name="wallpaper_preset_highland_trail">Highland</string>
+    <string name="wallpaper_preset_trail_cat">Trail Cat</string>
+    <string name="wallpaper_preset_solid">Studio</string>
+
+    <!-- Depth category -->
+    <string name="depth_title">AI Depth Map</string>
+    <string name="depth_model_label">Depth Anything V2 Small</string>
+    <string name="depth_model_desc">Quantized ONNX (~27 MB) · Runs offline on-device after download</string>
+    <string name="depth_model_ready">Model ready on device</string>
+    <string name="depth_model_not_downloaded">Optional download required for depth generation</string>
+    <string name="depth_download_model">Download model</string>
+    <string name="depth_delete_model">Delete model</string>
+    <string name="depth_generate">Generate depth map</string>
+    <string name="depth_regenerate">Regenerate depth map</string>
+    <string name="depth_remove_map">Remove depth map</string>
+    <string name="depth_preview_map">Preview depth map</string>
+    <string name="depth_enable_effect">Depth layering</string>
+    <string name="depth_clock_overlap">Foreground over clock</string>
+    <string name="depth_threshold">Separation</string>
+    <string name="depth_edge_softness">Edge softness</string>
+    <string name="depth_background_blur">Depth background blur</string>
+    <string name="depth_parallax">Tilt parallax</string>
+    <string name="depth_parallax_strength">Parallax strength</string>
+    <string name="depth_no_map_hint">Generate a real on-device depth map for this wallpaper to unlock foreground overlap, depth blur, and parallax. Live wallpaper reuses the cached result with zero continuous AI inference.</string>
+    <string name="depth_solid_hint">Select a wallpaper photo to generate a depth map.</string>
+    <string name="depth_cancel_download">Cancel</string>
+
+    <!-- Effects category -->
+    <string name="effect_blur">Background blur</string>
+    <string name="effect_brightness">Brightness</string>
+    <string name="effect_contrast">Contrast</string>
+    <string name="effect_vignette">Edge vignette</string>
+    <string name="effect_grain">Soft grain</string>
+    <string name="effect_motion">Dynamic pulse</string>
+    <string name="effect_reset">Reset effects</string>
+
+    <!-- System Colours category -->
+    <string name="colours_system_dynamic">System dynamic</string>
+    <string name="colours_adaptive_clock">Auto-contrast clock</string>
+    <string name="colours_clock_tint">Clock tint</string>
+    <string name="colours_accent_palette">Palette</string>
+
+    <!-- Typography category -->
+    <string name="type_font_source">Clock typeface</string>
+    <string name="type_import_font">Import .ttf / .otf</string>
+    <string name="type_reset_font">Use bundled fallback</string>
+    <string name="type_font_status_awaiting">Awaiting OPPOBigClock.ttf — ready for OpenType fvar axes</string>
+    <string name="type_font_axes_header">Detected variation axes</string>
+    <string name="type_no_axes_detected">Static font detected (no OpenType fvar table). Size, tracking, and position remain active.</string>
+    <string name="type_font_size">Size</string>
+    <string name="type_letter_spacing">Tracking</string>
+    <string name="type_line_height">Line gap</string>
+    <string name="type_position_x">Horizontal</string>
+    <string name="type_position_y">Vertical</string>
+    <string name="type_layout_big">Big</string>
+    <string name="type_layout_stacked">Stacked</string>
+    <string name="type_layout_inline">Inline</string>
+    <string name="preview_drag_hint">Drag corner to stretch · Drag clock to move</string>
+    <string name="type_show_date">Show date</string>
+    <string name="type_show_seconds">Show seconds</string>
+    <string name="type_clock_backdrop_blur">Frosted glass clock</string>
+    <string name="type_clock_backdrop_blur_intensity">Blur intensity</string>
+    <string name="type_clock_glass_opacity">Glass tint</string>
+    <string name="type_clock_edge_light">Edge lighting</string>
+    <string name="type_clock_edge_light_intensity">Edge intensity</string>
+    <string name="type_oneplus_red">OnePlus Red</string>
+    <string name="type_oneplus_red_desc">Highlight the leading “1” hour digit in red</string>
+    <string name="type_preview_animation">Preview motion</string>
+    <string name="type_motion_style">Motion preset</string>
+
+    <!-- Apply sheet -->
+    <string name="apply_sheet_title">Apply dynamic wallpaper</string>
+    <string name="apply_sheet_subtitle">Android applies live wallpapers through the system previewer so you can choose Home screen or Home and Lock screen.</string>
+    <string name="apply_open_system">Open Android wallpaper picker</string>
+    <string name="apply_save_only">Save settings only</string>
+    <string name="apply_oem_notice">Your current live wallpaper automatically reloads saved changes from DataStore as soon as you return to the home screen.</string>
+
+    <!-- Feedback -->
+    <string name="saved_toast">Settings saved</string>
+    <string name="discard_dialog_title">Discard changes?</string>
+    <string name="discard_dialog_message">Your unsaved edits will revert to the last applied wallpaper configuration.</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_keep_editing">Keep editing</string>
+    <string name="font_imported_toast">Font loaded: %1$s</string>
+    <string name="font_import_error">Could not read font file</string>
+    <string name="photo_import_error">Could not import selected photo</string>
+    <string name="cd_preview_phone">Live wallpaper preview inside smartphone frame</string>
+    <string name="cd_toggle_preview_motion">Toggle typography transition preview</string>
+</resources>

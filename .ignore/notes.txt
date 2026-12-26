@@ -1,0 +1,31 @@
+ColorOS Dynamic Wallpaper - Verified Font Inspection Report
+==========================================================
+
+Source file: LOCKSCREENOPPOBigClock.ttf (15,124 bytes)
+Bundled asset: app/src/main/assets/fonts/OPPOBigClock.ttf
+
+OpenType Tables Present:
+  DSIG, GDEF, GPOS, OS/2, STAT, cmap, fvar, glyf, gvar, head, hhea, hmtx, loca, maxp, name, post
+
+Font Identity:
+  Family: OPPO Big-Clock 06
+  Subfamily: Regular
+  Version: 1.002 (PostScript: OPPOBigClock06)
+  UnitsPerEm: 1000
+
+Verified Variable Axes (fvar v1.0):
+  Axis[0]: 'wght' (Weight) — min: 1.0, default: 1000.0, max: 1000.0
+  Axis[1]: 'HGHT' (Height) — min: 1.0, default: 1000.0, max: 1000.0
+
+Named Instance:
+  W1000H500 (wght = 1000.0, HGHT = 500.0)
+
+Glyph Coverage (cmap):
+  13 codepoints: space (0x20), '0'..'9' (0x30..0x39), ':' (0x3a), NBSP (0xa0)
+  -> Date and seconds labels MUST be rendered with Inter; clock digits use OPPO Big-Clock 06.
+
+Vertical Metrics (critical rendering detail):
+  head bbox: xMin=4, yMin=-3540, xMax=765, yMax=700
+  hhea: ascender=700, descender=-3540, lineGap=0
+  -> Glyphs stretch downward from the top cap line as HGHT rises.
+  -> WallpaperRenderer uses Paint.getTextBounds() for exact ink-bounds anchoring and selection frame placement.

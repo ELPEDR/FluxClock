@@ -1,0 +1,6 @@
+{
+  "name": "FluxClock",
+  "description": "Dynamic typographic live wallpaper editor inspired by ColorOS 17 and Material You, featuring OpenType variable font axis inspection and smooth clock animations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
