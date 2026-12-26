@@ -77,6 +77,7 @@ fun DepthPanel(
     preset: WallpaperPreset,
     depthConfig: DepthConfig,
     depthUiState: DepthUiState,
+    isLockScreen: Boolean = true,
     onDownloadModel: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteModel: () -> Unit,
@@ -92,6 +93,15 @@ fun DepthPanel(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (!isLockScreen) {
+            Text(
+                text = stringResource(R.string.depth_lock_screen_only_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return@Column
+        }
+
         // 1. On-device AI Model card (optional download, stored locally for offline use)
         Column(
             modifier = Modifier

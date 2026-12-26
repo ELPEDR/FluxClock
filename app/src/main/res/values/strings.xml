@@ -19,7 +19,7 @@
 
     <!-- Match category -->
     <string name="match_lock_screen_title">Match lock screen</string>
-    <string name="match_lock_screen_desc">Synchronize home screen wallpaper, blur, and palette with your lock screen configuration.</string>
+    <string name="match_lock_screen_desc">Synchronize home screen wallpaper with your lock screen. Effects and blur always stay independent per screen.</string>
     <string name="match_toggle_label">Link home to lock screen</string>
     <string name="match_depth_hint">Note: Android allows live wallpapers on Home and Lock screens. Native system lock-screen widgets and depth layering remain managed by your device OEM.</string>
     <string name="sync_now_button">Copy lock to home</string>
@@ -59,6 +59,7 @@
     <string name="depth_parallax_strength">Parallax strength</string>
     <string name="depth_no_map_hint">Generate a real on-device depth map for this wallpaper to unlock foreground overlap, depth blur, and parallax. Live wallpaper reuses the cached result with zero continuous AI inference.</string>
     <string name="depth_solid_hint">Select a wallpaper photo to generate a depth map.</string>
+    <string name="depth_lock_screen_only_hint">Depth Effect applies exclusively to the Lock Screen and smoothly fades out when unlocking to the Home Screen.</string>
     <string name="depth_cancel_download">Cancel</string>
 
     <!-- Effects category -->
@@ -68,7 +69,15 @@
     <string name="effect_vignette">Edge vignette</string>
     <string name="effect_grain">Soft grain</string>
     <string name="effect_motion">Dynamic pulse</string>
-    <string name="effect_reset">Reset effects</string>
+    <string name="effect_reset">Reset</string>
+    <string name="effect_intensity">Intensity</string>
+    <string name="effect_type_none">Original</string>
+    <string name="effect_type_blur">Blur</string>
+    <string name="effect_type_vignette">Vignette</string>
+    <string name="effect_type_brightness">Exposure</string>
+    <string name="effect_type_contrast">Contrast</string>
+    <string name="effect_type_grain">Grain</string>
+    <string name="effects_other_screen_summary">%1$s: %2$s · Blur %3$d</string>
 
     <!-- System Colours category -->
     <string name="colours_system_dynamic">System dynamic</string>
@@ -91,6 +100,10 @@
     <string name="type_layout_big">Big</string>
     <string name="type_layout_stacked">Stacked</string>
     <string name="type_layout_inline">Inline</string>
+    <string name="time_format_label">Time format</string>
+    <string name="time_format_system">System</string>
+    <string name="time_format_12h">12h</string>
+    <string name="time_format_24h">24h</string>
     <string name="preview_drag_hint">Drag corner to stretch · Drag clock to move</string>
     <string name="type_show_date">Show date</string>
     <string name="type_show_seconds">Show seconds</string>
@@ -113,6 +126,7 @@
 
     <!-- Feedback -->
     <string name="saved_toast">Settings saved</string>
+    <string name="applied_updated_toast">Wallpaper updated</string>
     <string name="discard_dialog_title">Discard changes?</string>
     <string name="discard_dialog_message">Your unsaved edits will revert to the last applied wallpaper configuration.</string>
     <string name="action_discard">Discard</string>
@@ -122,4 +136,14 @@
     <string name="photo_import_error">Could not import selected photo</string>
     <string name="cd_preview_phone">Live wallpaper preview inside smartphone frame</string>
     <string name="cd_toggle_preview_motion">Toggle typography transition preview</string>
+
+    <!-- About dialog -->
+    <string name="action_about">About</string>
+    <string name="about_title">About FluxClock</string>
+    <string name="about_description">Dynamic typography &amp; depth live wallpaper inspired by ColorOS 17 Flux themes.</string>
+    <string name="about_created_by">Created by @s20fhype</string>
+    <string name="about_github_label">GitHub Repository</string>
+    <string name="about_tiktok_label">TikTok (@s20fhype)</string>
+    <string name="about_credits_label">Credits</string>
+    <string name="action_close">Close</string>
 </resources>

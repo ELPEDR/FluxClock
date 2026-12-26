@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.app.WallpaperManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -8,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.example.R
 import com.example.data.WallpaperSettingsRepository
 import com.example.depth.DepthEstimatorFactory
 import com.example.depth.DepthMapStore
@@ -21,10 +23,14 @@ import com.example.model.EffectsConfig
 import com.example.model.FontMetadata
 import com.example.model.ScreenTarget
 import com.example.model.SystemPalettePreset
+import com.example.model.TimeFormatMode
+import com.example.model.WallpaperEffectType
 import com.example.model.WallpaperPreset
 import com.example.model.WallpaperScreenConfig
 import com.example.model.WallpaperSettingsState
 import com.example.typography.TypographyEngine
+import com.example.util.ImageOrientation
+import com.example.wallpaper.DynamicClockWallpaperService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -42,7 +48,6 @@ import java.io.FileOutputStream
 
 sealed interface EditorUiEvent {
     data class ShowMessage(val message: String) : EditorUiEvent
-    data object OpenApplySheet : EditorUiEvent
     data object OpenSystemWallpaperPicker : EditorUiEvent
 }
 
@@ -55,7 +60,6 @@ data class EditorUiState(
     val isLoaded: Boolean = false,
     val isDirty: Boolean = false,
     val showDiscardDialog: Boolean = false,
-    val showApplySheet: Boolean = false,
     val previewTransitionCounter: Int = 0,
     val depthUiState: DepthUiState = DepthUiState(selectedModel = findDepthModelSpec(null)),
 )
@@ -132,7 +136,11 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
         updateSettings { state ->
             state.copy(
                 matchLockScreen = enabled,
-                homeScreen = if (enabled) state.lockScreen else state.homeScreen,
+                homeScreen = if (enabled) {
+                    state.lockScreen.copy(effects = state.homeScreen.effects)
+                } else {
+                    state.homeScreen
+                },
             )
         }
     }
@@ -198,9 +206,18 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
     }
 
     // --- AI Depth Map (optional downloadable Depth Anything V2 Small via ONNX Runtime) ---
+    // BUG-03: Depth Effect is exclusive to the Lock Screen.
     fun updateDepthConfig(transform: (DepthConfig) -> DepthConfig) {
-        updateActiveScreenConfig { current ->
-            current.copy(depth = transform(current.depth))
+        updateSettings { state ->
+            val updatedLock = state.lockScreen.copy(depth = transform(state.lockScreen.depth))
+            state.copy(
+                lockScreen = updatedLock,
+                homeScreen = if (state.matchLockScreen) {
+                    updatedLock.copy(effects = state.homeScreen.effects)
+                } else {
+                    state.homeScreen
+                },
+            )
         }
     }
 
@@ -472,45 +489,75 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private fun decodeWallpaperForInference(config: WallpaperScreenConfig): Bitmap? {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         when {
             config.preset == WallpaperPreset.CUSTOM && !config.customImagePath.isNullOrBlank() -> {
-                BitmapFactory.decodeFile(config.customImagePath, opts)
+                return ImageOrientation.decodeSampledFileWithExif(
+                    path = config.customImagePath,
+                    reqW = 1080,
+                    reqH = 1080,
+                    config = Bitmap.Config.ARGB_8888,
+                )
             }
             config.preset.drawableRes != null -> {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeResource(getApplication<Application>().resources, config.preset.drawableRes, opts)
+                var sample = 1
+                while ((opts.outHeight / sample) > 1080 && (opts.outWidth / sample) > 1080) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                return BitmapFactory.decodeResource(getApplication<Application>().resources, config.preset.drawableRes, decodeOpts)
             }
             else -> return null
         }
-        var sample = 1
-        while ((opts.outHeight / sample) > 1080 && (opts.outWidth / sample) > 1080) {
-            sample *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return when {
-            config.preset == WallpaperPreset.CUSTOM && !config.customImagePath.isNullOrBlank() -> {
-                BitmapFactory.decodeFile(config.customImagePath, decodeOpts)
-            }
-            config.preset.drawableRes != null -> {
-                BitmapFactory.decodeResource(getApplication<Application>().resources, config.preset.drawableRes, decodeOpts)
-            }
-            else -> null
+    }
+
+    // --- Effects (IMP-02: strictly independent per screen, even when matchLockScreen == true) ---
+    fun selectEffect(effect: WallpaperEffectType) {
+        updateActiveScreenEffects { current ->
+            current.withSelectedEffect(effect)
         }
     }
 
-    // --- Effects ---
-    fun updateEffects(transform: (EffectsConfig) -> EffectsConfig) {
-        updateActiveScreenConfig { current ->
-            current.copy(effects = transform(current.effects))
+    fun updateEffectIntensity(intensity: Float) {
+        updateActiveScreenEffects { current ->
+            current.withEffectIntensity(current.activeEffect, intensity)
         }
+    }
+
+    fun updateBlurRadius(radius: Float) {
+        val clamped = radius.coerceIn(0f, EffectsConfig.MAX_BLUR_RADIUS)
+        updateActiveScreenEffects { current ->
+            if (current.activeEffect == WallpaperEffectType.BLUR) {
+                current.withEffectIntensity(
+                    WallpaperEffectType.BLUR,
+                    clamped / EffectsConfig.MAX_BLUR_RADIUS,
+                )
+            } else {
+                current.copy(blurRadius = clamped)
+            }
+        }
+    }
+
+    fun updateEffects(transform: (EffectsConfig) -> EffectsConfig) {
+        updateActiveScreenEffects(transform)
     }
 
     fun resetEffects() {
-        updateActiveScreenConfig { current ->
-            current.copy(effects = EffectsConfig())
+        updateActiveScreenEffects {
+            EffectsConfig(
+                activeEffect = WallpaperEffectType.NONE,
+                effectIntensity = 0f,
+                blurRadius = 0f,
+                brightness = 1.0f,
+                contrast = 1.0f,
+                vignette = 0f,
+                dimAmount = 0.08f,
+                filmGrain = 0f,
+            )
         }
     }
 
@@ -667,6 +714,12 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
     fun setShowSeconds(show: Boolean) {
         updateSettings { state ->
             state.copy(typography = state.typography.copy(showSeconds = show))
+        }
+    }
+
+    fun setTimeFormat(mode: TimeFormatMode) {
+        updateSettings { state ->
+            state.copy(typography = state.typography.copy(timeFormat = mode))
         }
     }
 
@@ -831,15 +884,12 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    /**
+     * BUG-06: Single-step Apply.
+     * Always persists all settings to DataStore first (never depends on opening the picker),
+     * then checks whether FluxClock is already the active live wallpaper.
+     */
     fun onApplyPressed() {
-        _uiState.update { it.copy(showApplySheet = true) }
-    }
-
-    fun dismissApplySheet() {
-        _uiState.update { it.copy(showApplySheet = false) }
-    }
-
-    fun saveSettingsOnly() {
         viewModelScope.launch {
             val snapshot = _uiState.value.settings
             repository.saveSettings(snapshot)
@@ -847,26 +897,24 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
                 it.copy(
                     savedSettings = snapshot,
                     isDirty = false,
-                    showApplySheet = false,
                 )
             }
-            emitMessage("Settings saved")
+            if (isLiveWallpaperApplied()) {
+                emitMessage(getApplication<Application>().getString(R.string.applied_updated_toast))
+            } else {
+                _events.emit(EditorUiEvent.OpenSystemWallpaperPicker)
+            }
         }
     }
 
-    fun saveAndOpenSystemPicker() {
-        viewModelScope.launch {
-            val snapshot = _uiState.value.settings
-            repository.saveSettings(snapshot)
-            _uiState.update {
-                it.copy(
-                    savedSettings = snapshot,
-                    isDirty = false,
-                    showApplySheet = false,
-                )
-            }
-            _events.emit(EditorUiEvent.OpenSystemWallpaperPicker)
-        }
+    private fun isLiveWallpaperApplied(): Boolean = try {
+        val app = getApplication<Application>()
+        val info = WallpaperManager.getInstance(app).wallpaperInfo
+        info != null &&
+            info.packageName == app.packageName &&
+            info.serviceName == DynamicClockWallpaperService::class.java.name
+    } catch (_: Exception) {
+        false
     }
 
     private fun updateActiveClock(transform: (com.example.model.ClockScreenTransform) -> com.example.model.ClockScreenTransform) {
@@ -877,6 +925,16 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    private fun updateActiveScreenEffects(transform: (EffectsConfig) -> EffectsConfig) {
+        updateSettings { state ->
+            if (state.activeScreen == ScreenTarget.LOCK_SCREEN) {
+                state.copy(lockScreen = state.lockScreen.copy(effects = transform(state.lockScreen.effects)))
+            } else {
+                state.copy(homeScreen = state.homeScreen.copy(effects = transform(state.homeScreen.effects)))
+            }
+        }
+    }
+
     private fun updateActiveScreenConfig(transform: (WallpaperScreenConfig) -> WallpaperScreenConfig) {
         updateSettings { state ->
             when {
@@ -884,7 +942,11 @@ class WallpaperEditorViewModel(application: Application) : AndroidViewModel(appl
                     val updated = transform(state.lockScreen)
                     state.copy(
                         lockScreen = updated,
-                        homeScreen = if (state.matchLockScreen) updated else state.homeScreen,
+                        homeScreen = if (state.matchLockScreen) {
+                            updated.copy(effects = state.homeScreen.effects)
+                        } else {
+                            state.homeScreen
+                        },
                     )
                 }
                 else -> state.copy(homeScreen = transform(state.homeScreen))

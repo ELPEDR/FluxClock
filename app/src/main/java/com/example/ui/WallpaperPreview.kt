@@ -118,13 +118,14 @@ fun WallpaperPreview(
     var tiltX by remember { mutableStateOf(0f) }
     var tiltY by remember { mutableStateOf(0f) }
 
-    val activeDepth = state.configFor(state.activeScreen).depth
-    val parallaxEnabled = activeDepth.enabled && activeDepth.parallaxEnabled && !showDepthPreview
+    val lockDepth = state.lockScreen.depth
+    val parallaxEnabled = state.activeScreen == ScreenTarget.LOCK_SCREEN &&
+        lockDepth.enabled &&
+        lockDepth.parallaxEnabled &&
+        !showDepthPreview
 
     DisposableEffect(context, parallaxEnabled) {
         if (!parallaxEnabled) {
-            tiltX = 0f
-            tiltY = 0f
             onDispose {}
         } else {
             val controller = ParallaxSensorController(context.applicationContext) { tx, ty ->
@@ -134,8 +135,6 @@ fun WallpaperPreview(
             controller.start()
             onDispose {
                 controller.stop()
-                tiltX = 0f
-                tiltY = 0f
             }
         }
     }
@@ -179,6 +178,10 @@ fun WallpaperPreview(
             withFrameMillis { animNowMs = SystemClock.elapsedRealtime() }
         }
         animNowMs = SystemClock.elapsedRealtime()
+        if (!parallaxEnabled) {
+            tiltX = 0f
+            tiltY = 0f
+        }
     }
 
     // Keep displayed clock time accurate on minute/second ticks without animating font axes
@@ -348,9 +351,10 @@ fun WallpaperPreview(
                 }
             }
 
+            val resolvedEffects = screenConfig.effects.resolveRenderedEffects()
             val lightBackdrop = screenConfig.preset.isLightBackdrop &&
-                screenConfig.effects.dimAmount < 0.3f &&
-                screenConfig.effects.brightness > 0.72f
+                resolvedEffects.dimAmount < 0.3f &&
+                resolvedEffects.brightness > 0.72f
             val chromeColor = if (lightBackdrop) Color(0xFF1D242B) else Color(0xFFF3F5F8)
 
             // Minimal status bar overlay

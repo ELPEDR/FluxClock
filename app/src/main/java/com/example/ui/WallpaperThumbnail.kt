@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import com.example.util.ImageOrientation
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -35,7 +37,7 @@ private object ThumbnailCache {
     }
 }
 
-private suspend fun decodeSampledThumbnail(
+internal suspend fun decodeSampledThumbnail(
     context: Context,
     @DrawableRes drawableRes: Int?,
     filePath: String?,
@@ -43,31 +45,35 @@ private suspend fun decodeSampledThumbnail(
 ): Bitmap? {
     val key = when {
         drawableRes != null -> "res:$drawableRes:$maxDimPx"
-        !filePath.isNullOrBlank() -> "file:$filePath:$maxDimPx"
+        !filePath.isNullOrBlank() -> {
+            val lm = try { File(filePath).lastModified() } catch (_: Exception) { 0L }
+            "file:$filePath:$lm:$maxDimPx"
+        }
         else -> return null
     }
     ThumbnailCache.get(key)?.let { return it }
 
     return withContext(Dispatchers.IO) {
         try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            if (drawableRes != null) {
-                BitmapFactory.decodeResource(context.resources, drawableRes, bounds)
-            } else {
-                BitmapFactory.decodeFile(filePath, bounds)
-            }
-            var sample = 1
-            while ((bounds.outHeight / sample) > maxDimPx * 2 || (bounds.outWidth / sample) > maxDimPx * 2) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
             val bmp = if (drawableRes != null) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeResource(context.resources, drawableRes, bounds)
+                var sample = 1
+                while ((bounds.outHeight / sample) > maxDimPx * 2 || (bounds.outWidth / sample) > maxDimPx * 2) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
                 BitmapFactory.decodeResource(context.resources, drawableRes, opts)
             } else {
-                BitmapFactory.decodeFile(filePath, opts)
+                ImageOrientation.decodeSampledFileWithExif(
+                    path = filePath!!,
+                    reqW = maxDimPx,
+                    reqH = maxDimPx,
+                    config = Bitmap.Config.ARGB_8888,
+                )
             }
             if (bmp != null) {
                 ThumbnailCache.put(key, bmp)

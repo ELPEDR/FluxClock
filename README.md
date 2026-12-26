@@ -45,6 +45,11 @@ The main goal is to recreate the characteristic clock appearance, including its 
 
 The project explores how these visual elements can be reproduced outside the original ColorOS environment.
 
+### Key Features
+- **Independent Lock Screen & Home Screen Effects:** Configure blur, visual effects, and intensities separately for Lock Screen and Home Screen (even when sharing the same wallpaper), with smooth crossfades during unlock/lock transitions.
+- **ColorOS 17 Visual Effects Selector & Real-Time Preview:** Preview `Original`, `Blur`, `Vignette`, `Exposure`, `Contrast`, and `Grain` directly on miniature previews of your active wallpaper, adjust intensity smoothly, and see real-time updates in both the editor and live wallpaper (API 24+ compatible).
+- **12/24-Hour Time Format:** Choose `System`, `12h` (with AM/PM), or `24h` (`00:00`–`23:59`) independently of device settings.
+
 ---
 
 ## 🎨 Design & Assets

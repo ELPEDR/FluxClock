@@ -32,11 +32,13 @@ import com.example.model.WallpaperPreset
 import com.example.model.WallpaperScreenConfig
 import com.example.model.WallpaperSettingsState
 import com.example.typography.TypographyEngine
+import com.example.util.ImageOrientation
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.Random
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -81,6 +83,7 @@ class WallpaperRenderer(
     private val srcInXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
     private val srcAtopXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
     private val compositePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val fgLayerPaint = Paint()
     private val hsvScratch = FloatArray(3)
     private var widthScratch = FloatArray(8)
 
@@ -126,6 +129,7 @@ class WallpaperRenderer(
     private var cachedGlassCompositeTop: Int = 0
 
     private val depthMapStore = DepthMapStore(context.applicationContext)
+    private val depthWarpMesh = DepthWarpMesh()
     private var cachedDepthKey: String? = null
     private var cachedDepthBitmap: Bitmap? = null
     private var cachedForegroundKey: String? = null
@@ -137,6 +141,7 @@ class WallpaperRenderer(
     private val hour24Format = SimpleDateFormat("HH", Locale.getDefault())
     private val hour12Format = SimpleDateFormat("h", Locale.getDefault())
     private val minuteFormat = SimpleDateFormat("mm", Locale.getDefault())
+    private val amPmFormat = SimpleDateFormat("a", Locale.getDefault())
     private val full24TimeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val full12TimeFormat = SimpleDateFormat("h:mm", Locale.getDefault())
     private val secondsFormat = SimpleDateFormat("ss", Locale.getDefault())
@@ -155,37 +160,60 @@ class WallpaperRenderer(
         depthRevision: Int = 0,
         parallaxTiltX: Float = 0f,
         parallaxTiltY: Float = 0f,
+        homeClockScrollX: Float = 0f,
         outClockBounds: RectF? = null,
     ) {
         if (width <= 0 || height <= 0) return
 
         boundsRect.set(0f, 0f, width.toFloat(), height.toFloat())
-        val effects = screenConfig.effects
-        val depth = screenConfig.depth
-
-        // 1. Background image or studio gradient (decoded at original ColorOS resolution)
-        val sourceBitmap = resolveBackdropBitmap(screenConfig)
-        val depthBitmap = if (sourceBitmap != null) {
-            resolveDepthBitmap(screenConfig, depthRevision)
-        } else {
-            null
-        }
-        val depthActive = depth.enabled && depthBitmap != null
-
-        // Optional editor-only grayscale depth map inspection mode
-        if (showDepthPreview && depthBitmap != null) {
-            imagePaint.colorFilter = null
-            drawCenterCrop(canvas, depthBitmap, width.toFloat(), height.toFloat(), screenConfig.imageScale)
-            outClockBounds?.setEmpty()
-            return
-        }
 
         // Coordinated Lock <-> Home transition parameters (background, clock glass, and foreground share exact scale)
         val visualMix = animationFrame.screenMix.coerceIn(0f, 1f)
         val lockCfg = state.configFor(ScreenTarget.LOCK_SCREEN)
         val homeCfg = state.configFor(ScreenTarget.HOME_SCREEN)
-        val crossfadeDiffBg = animationFrame.transitionActive && !state.matchLockScreen && lockCfg.preset == homeCfg.preset
-        val baseWallpaperScale = if (crossfadeDiffBg) {
+        val lockDepth = lockCfg.depth
+        val lockResolved = lockCfg.effects.resolveRenderedEffects()
+        val homeResolved = homeCfg.effects.resolveRenderedEffects()
+        val activeResolved = screenConfig.effects.resolveRenderedEffects()
+
+        // BUG-03: Depth Effect is exclusive to the Lock Screen and smoothly fades out/in
+        // in lockstep with the Unlock <-> Lock spring transition.
+        val depthFadeAlpha = computeDepthFadeAlpha(visualMix)
+        val sameBackdropAsLock = screenConfig.preset == lockCfg.preset &&
+            screenConfig.customImagePath == lockCfg.customImagePath
+
+        // 1. Background image or studio gradient (decoded at original resolution with EXIF orientation)
+        val sourceBitmap = resolveBackdropBitmap(screenConfig)
+        val depthBitmap = if (
+            sourceBitmap != null &&
+            lockDepth.enabled &&
+            (showDepthPreview || (sameBackdropAsLock && depthFadeAlpha > 0.005f))
+        ) {
+            resolveDepthBitmap(lockCfg, depthRevision)
+        } else {
+            null
+        }
+        val depthActive = lockDepth.enabled && sameBackdropAsLock && depthBitmap != null && depthFadeAlpha > 0.005f
+
+        // Optional editor-only grayscale depth map inspection mode
+        if (showDepthPreview && depthBitmap != null) {
+            imagePaint.colorFilter = null
+            imagePaint.alpha = 255
+            drawCenterCrop(canvas, depthBitmap, width.toFloat(), height.toFloat(), screenConfig.imageScale)
+            outClockBounds?.setEmpty()
+            return
+        }
+
+        // IMP-02: Lock and Home always have independent effects, so crossfade smoothly whenever
+        // both screens share the same backdrop (even when matchLockScreen == true).
+        val samePresetBoth = lockCfg.preset == homeCfg.preset && lockCfg.customImagePath == homeCfg.customImagePath
+        val crossfadeDiffBg = animationFrame.transitionActive && samePresetBoth
+        val effBrightness = if (crossfadeDiffBg) lerp(lockResolved.brightness, homeResolved.brightness, visualMix) else activeResolved.brightness
+        val effContrast = if (crossfadeDiffBg) lerp(lockResolved.contrast, homeResolved.contrast, visualMix) else activeResolved.contrast
+        val effVignette = if (crossfadeDiffBg) lerp(lockResolved.vignette, homeResolved.vignette, visualMix) else activeResolved.vignette
+        val effGrain = if (crossfadeDiffBg) lerp(lockResolved.filmGrain, homeResolved.filmGrain, visualMix) else activeResolved.filmGrain
+
+        val baseWallpaperScale = if (crossfadeDiffBg && !state.matchLockScreen) {
             lerp(lockCfg.imageScale, homeCfg.imageScale, visualMix)
         } else {
             screenConfig.imageScale
@@ -196,93 +224,141 @@ class WallpaperRenderer(
             1.0f
         }
 
-        // Subtle, physically natural spatial depth shift (calm and grounded, never shaky)
-        val parallaxActive = depthActive && depth.parallaxEnabled && depth.parallaxStrength > 0.01f
-        val maxShiftPx = if (parallaxActive) width * 0.014f * depth.parallaxStrength.coerceIn(0f, 1f) else 0f
-        val bgShiftX = -parallaxTiltX * maxShiftPx * 0.55f
-        val bgShiftY = -parallaxTiltY * maxShiftPx * 0.55f
-        val clockShiftX = parallaxTiltX * maxShiftPx * 0.12f
-        val clockShiftY = parallaxTiltY * maxShiftPx * 0.12f
-        val fgShiftX = parallaxTiltX * maxShiftPx * 0.85f
-        val fgShiftY = parallaxTiltY * maxShiftPx * 0.85f
-        val parallaxOverscale = if (parallaxActive) 1.032f else 1.0f
-        val effectiveScale = (baseWallpaperScale * coordinatedDepthScale * parallaxOverscale).coerceIn(1.0f, 1.55f)
-
-        val effectiveBgBlur = if (depthActive && depth.depthBlurAmount > 0.5f) {
-            max(effects.blurRadius, depth.depthBlurAmount).roundToInt().coerceIn(0, 28)
+        // BUG-05 + Regression Fix: Single-surface continuous 3D tilt deformation via DepthWarpMesh.
+        // The overscale margin scales smoothly with depthFadeAlpha and is applied identically to
+        // both the warped mesh and flat drawCenterCrop, completely eliminating any zoom/teleport
+        // jump when tilt sensors start, settle, unlock, or lock.
+        val parallaxConfigured = lockDepth.enabled &&
+            lockDepth.parallaxEnabled &&
+            lockDepth.parallaxStrength > 0.01f &&
+            sameBackdropAsLock &&
+            depthBitmap != null &&
+            depthWarpMesh.isReady()
+        val parallaxActive = depthActive && parallaxConfigured
+        val maxWarpPx = if (parallaxConfigured) width * 0.042f * lockDepth.parallaxStrength.coerceIn(0f, 1f) else 0f
+        val smoothWarpMarginPx = if (parallaxConfigured) {
+            (maxWarpPx * DepthWarpMesh.MARGIN_FACTOR + 2f) * depthFadeAlpha
         } else {
-            effects.blurRadius.roundToInt().coerceIn(0, 28)
+            0f
+        }
+        val effectiveTiltX = if (parallaxActive) parallaxTiltX * depthFadeAlpha else 0f
+        val effectiveTiltY = if (parallaxActive) parallaxTiltY * depthFadeAlpha else 0f
+        val warpActive = parallaxActive && (abs(effectiveTiltX) > 0.001f || abs(effectiveTiltY) > 0.001f)
+
+        val baseScale = (baseWallpaperScale * coordinatedDepthScale).coerceIn(1.0f, 1.55f)
+        val effectiveScale = if (sourceBitmap != null && smoothWarpMarginPx > 0.01f) {
+            DepthWarpMesh.computeWarpOverscaleMultiplier(
+                dstWidth = width.toFloat(),
+                dstHeight = height.toFloat(),
+                srcWidth = sourceBitmap.width.toFloat(),
+                srcHeight = sourceBitmap.height.toFloat(),
+                baseUserScale = baseScale,
+                marginPx = smoothWarpMarginPx,
+            ).coerceIn(1.0f, 1.65f)
+        } else {
+            baseScale
+        }
+        val activeMeshVerts: FloatArray? = if (warpActive && sourceBitmap != null) {
+            depthWarpMesh.updateVertices(
+                dstWidth = width.toFloat(),
+                dstHeight = height.toFloat(),
+                srcWidth = sourceBitmap.width.toFloat(),
+                srcHeight = sourceBitmap.height.toFloat(),
+                baseUserScale = baseScale,
+                tiltX = effectiveTiltX,
+                tiltY = effectiveTiltY,
+                maxWarpPx = maxWarpPx,
+                marginPx = smoothWarpMarginPx,
+            )
+        } else {
+            null
         }
 
+        val clockShiftX = if (warpActive) effectiveTiltX * maxWarpPx * 0.14f else 0f
+        val clockShiftY = if (warpActive) effectiveTiltY * maxWarpPx * 0.14f else 0f
+
+        val baseBgBlur = activeResolved.blurRadius.roundToInt().coerceIn(0, 28)
+        val depthBlurRadius = lockDepth.depthBlurAmount.roundToInt().coerceIn(0, 28)
+        val hasDepthBlurLayer = depthActive && depthBlurRadius > baseBgBlur && depthFadeAlpha > 0.005f
+
         val effectiveDimAmount = if (crossfadeDiffBg) {
-            lerp(lockCfg.effects.dimAmount, homeCfg.effects.dimAmount, visualMix)
+            lerp(lockResolved.dimAmount, homeResolved.dimAmount, visualMix)
         } else {
-            effects.dimAmount
+            activeResolved.dimAmount
         }
 
         val activeSourceKey = cachedSourceKey ?: "none"
+        var fgSourceBitmap: Bitmap? = sourceBitmap
+        var fgSourceBlurRadius = 0
         if (sourceBitmap != null) {
-            applyBrightnessContrast(effects.brightness, effects.contrast)
-            if (crossfadeDiffBg && lockCfg.effects.blurRadius.roundToInt() != homeCfg.effects.blurRadius.roundToInt()) {
-                val lockBlur = lockCfg.effects.blurRadius.roundToInt().coerceIn(0, 28)
-                val homeBlur = homeCfg.effects.blurRadius.roundToInt().coerceIn(0, 28)
-                val lockBmp = if (lockBlur > 0) {
-                    WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, lockBlur, forClockGlass = false)
+            applyBrightnessContrast(effBrightness, effContrast)
+            val lockBlur = lockResolved.blurRadius.roundToInt().coerceIn(0, 28)
+            val lockFgBlur = lockResolved.foregroundBlurRadius.roundToInt().coerceIn(0, 28)
+            val homeBlur = homeResolved.blurRadius.roundToInt().coerceIn(0, 28)
+            val lockBmp = if (lockBlur > 0 && (crossfadeDiffBg || baseBgBlur == lockBlur || (depthActive && lockFgBlur > 0))) {
+                WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, lockBlur, forClockGlass = false)
+            } else {
+                sourceBitmap
+            }
+            if (depthActive) {
+                if (lockFgBlur > 0) {
+                    fgSourceBitmap = lockBmp
+                    fgSourceBlurRadius = lockFgBlur
                 } else {
-                    sourceBitmap
+                    fgSourceBitmap = sourceBitmap
+                    fgSourceBlurRadius = 0
                 }
+            }
+            if (crossfadeDiffBg && lockBlur != homeBlur) {
                 val homeBmp = if (homeBlur > 0) {
                     WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, homeBlur, forClockGlass = false)
                 } else {
                     sourceBitmap
                 }
                 imagePaint.alpha = 255
-                drawCenterCrop(
-                    canvas = canvas,
-                    bitmap = lockBmp,
-                    dstWidth = width.toFloat(),
-                    dstHeight = height.toFloat(),
-                    userScale = effectiveScale,
-                    offsetX = bgShiftX,
-                    offsetY = bgShiftY,
-                )
+                drawBackdropBitmap(canvas, lockBmp, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
                 val blendAlpha = (visualMix * 255f).roundToInt().coerceIn(0, 255)
                 if (blendAlpha > 0) {
                     imagePaint.alpha = blendAlpha
-                    drawCenterCrop(
-                        canvas = canvas,
-                        bitmap = homeBmp,
-                        dstWidth = width.toFloat(),
-                        dstHeight = height.toFloat(),
-                        userScale = effectiveScale,
-                        offsetX = bgShiftX,
-                        offsetY = bgShiftY,
-                    )
+                    drawBackdropBitmap(canvas, homeBmp, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
                     imagePaint.alpha = 255
                 }
             } else {
-                val bitmapToDraw = if (effectiveBgBlur > 0) {
-                    WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, effectiveBgBlur, forClockGlass = false)
+                val bitmapToDraw = if (baseBgBlur > 0) {
+                    if (baseBgBlur == lockBlur) {
+                        lockBmp
+                    } else {
+                        WallpaperBlurCache.getOrRequestBlur(activeSourceKey, sourceBitmap, baseBgBlur, forClockGlass = false)
+                    }
                 } else {
                     sourceBitmap
                 }
                 imagePaint.alpha = 255
-                drawCenterCrop(
-                    canvas = canvas,
-                    bitmap = bitmapToDraw,
-                    dstWidth = width.toFloat(),
-                    dstHeight = height.toFloat(),
-                    userScale = effectiveScale,
-                    offsetX = bgShiftX,
-                    offsetY = bgShiftY,
+                drawBackdropBitmap(canvas, bitmapToDraw, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
+            }
+
+            // Depth-based background blur smoothly fades out/in via alpha (avoids blur cache thrashing)
+            if (hasDepthBlurLayer) {
+                val depthBlurBmp = WallpaperBlurCache.getOrRequestBlur(
+                    activeSourceKey,
+                    sourceBitmap,
+                    depthBlurRadius,
+                    forClockGlass = false,
                 )
+                imagePaint.alpha = (depthFadeAlpha * 255f).roundToInt().coerceIn(0, 255)
+                drawBackdropBitmap(canvas, depthBlurBmp, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
+                imagePaint.alpha = 255
             }
         } else {
-            drawStudioBackdrop(canvas, width.toFloat(), height.toFloat(), screenConfig)
+            drawStudioBackdrop(canvas, width.toFloat(), height.toFloat(), screenConfig, effBrightness, effContrast)
         }
 
+        // BUG-04: Home screen clock follows horizontal page navigation; stays anchored on Lock Screen.
+        val effectiveHomeScrollX = homeClockScrollX * visualMix
+        val clockOffScreen = abs(effectiveHomeScrollX) > width * 1.15f
+
         // Pre-compute unified clock layout plan for rendering and bounds reporting
-        val clockPlan = if (drawClockOverlay) {
+        val clockPlan = if (drawClockOverlay && !clockOffScreen) {
             prepareClockLayoutPlan(
                 width = width.toFloat(),
                 height = height.toFloat(),
@@ -296,32 +372,32 @@ class WallpaperRenderer(
         }
         val clockBlurLevel = state.typography.clockBackdropBlurIntensity.roundToInt().coerceIn(2, 28)
 
-        // 2. If depth-based background blur is active WITHOUT clock overlap, draw sharp foreground here
-        val foregroundBitmap = if (depthActive && sourceBitmap != null && depthBitmap != null) {
+        // 2. Foreground cutout only needed when depth is actively visible on Lock Screen (or fading).
+        // BUG-07: Cut from the exact same Lock Screen blur bitmap as the backdrop while keeping
+        // the alpha mask sized from the original full-res sourceBitmap so edges stay razor-crisp.
+        val foregroundBitmap = if (depthActive && sourceBitmap != null && fgSourceBitmap != null && depthBitmap != null) {
             resolveForegroundCutout(
-                source = sourceBitmap,
+                source = fgSourceBitmap,
+                maskRefWidth = sourceBitmap.width,
+                maskRefHeight = sourceBitmap.height,
+                sourceBlurRadius = fgSourceBlurRadius,
                 depthMap = depthBitmap,
-                threshold = depth.foregroundThreshold,
-                softness = depth.edgeSoftness,
+                threshold = lockDepth.foregroundThreshold,
+                softness = lockDepth.edgeSoftness,
                 revision = depthRevision,
             )
         } else {
             null
         }
-        val drawFgUnderClock = foregroundBitmap != null && !depth.clockOverlapEnabled && depth.depthBlurAmount > 0.5f
-        val drawFgOverClock = foregroundBitmap != null && depth.clockOverlapEnabled
+        val fgAlpha = (depthFadeAlpha * 255f).roundToInt().coerceIn(0, 255)
+        val drawFgUnderClock = foregroundBitmap != null && fgAlpha > 0 && !lockDepth.clockOverlapEnabled && hasDepthBlurLayer
+        val drawFgOverClock = foregroundBitmap != null && fgAlpha > 0 && lockDepth.clockOverlapEnabled
 
         if (drawFgUnderClock && foregroundBitmap != null) {
-            applyBrightnessContrast(effects.brightness, effects.contrast)
-            drawCenterCrop(
-                canvas = canvas,
-                bitmap = foregroundBitmap,
-                dstWidth = width.toFloat(),
-                dstHeight = height.toFloat(),
-                userScale = effectiveScale,
-                offsetX = fgShiftX,
-                offsetY = fgShiftY,
-            )
+            applyBrightnessContrast(effBrightness, effContrast)
+            imagePaint.alpha = fgAlpha
+            drawBackdropBitmap(canvas, foregroundBitmap, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
+            imagePaint.alpha = 255
         }
 
         // 3. Dim overlay (applied uniformly over both sharp & masked blurred wallpaper)
@@ -333,8 +409,8 @@ class WallpaperRenderer(
         }
 
         // 4. Soft edge vignette (cached shader to avoid per-frame allocation)
-        if (effects.vignette > 0.005f) {
-            val alpha = (effects.vignette.coerceIn(0f, 0.85f) * 190f).roundToInt()
+        if (effVignette > 0.005f) {
+            val alpha = (effVignette.coerceIn(0f, 0.85f) * 190f).roundToInt()
             if (cachedVignetteShader == null || cachedVignetteW != width || cachedVignetteH != height || cachedVignetteAlpha != alpha) {
                 val radius = max(width, height) * 0.78f
                 cachedVignetteW = width
@@ -357,20 +433,21 @@ class WallpaperRenderer(
         }
 
         // 5. Optional subtle monochrome film grain (applied uniformly over the entire frame)
-        if (effects.filmGrain > 0.005f) {
+        if (effGrain > 0.005f) {
             ensureGrainShader()
             grainPaint.shader = grainShader
-            grainPaint.alpha = (effects.filmGrain.coerceIn(0f, 0.4f) * 170f).roundToInt()
+            grainPaint.alpha = (effGrain.coerceIn(0f, 0.4f) * 170f).roundToInt()
             canvas.drawRect(boundsRect, grainPaint)
         }
 
         // 6. Crisp Dynamic Variable Typography Clock (normal opaque or true frosted-glass glyphs)
         if (clockPlan != null) {
-            val activeClockShiftX = if (parallaxActive) clockShiftX else 0f
-            val activeClockShiftY = if (parallaxActive) clockShiftY else 0f
-            if (parallaxActive) {
+            val totalClockShiftX = clockShiftX + effectiveHomeScrollX
+            val totalClockShiftY = clockShiftY
+            val needsTranslate = abs(totalClockShiftX) > 0.01f || abs(totalClockShiftY) > 0.01f
+            if (needsTranslate) {
                 canvas.save()
-                canvas.translate(activeClockShiftX, activeClockShiftY)
+                canvas.translate(totalClockShiftX, totalClockShiftY)
             }
             drawClockFromPlan(
                 canvas = canvas,
@@ -379,13 +456,11 @@ class WallpaperRenderer(
                 plan = clockPlan,
                 sourceKey = activeSourceKey,
                 sourceBitmap = sourceBitmap,
-                screenConfig = screenConfig,
                 effectiveScale = effectiveScale,
-                effectiveBgBlur = effectiveBgBlur,
-                effectiveDimAmount = effectiveDimAmount,
-                blurOffsetX = bgShiftX - activeClockShiftX,
-                blurOffsetY = bgShiftY - activeClockShiftY,
-                parallaxActive = parallaxActive,
+                effectiveBgBlur = if (hasDepthBlurLayer) depthBlurRadius else baseBgBlur,
+                meshVerts = activeMeshVerts,
+                clockOffsetX = totalClockShiftX,
+                clockOffsetY = totalClockShiftY,
                 frostedGlassEnabled = state.typography.clockBackdropBlurEnabled,
                 blurLevel = clockBlurLevel,
                 glassOpacity = state.typography.clockGlassOpacity.coerceIn(0.15f, 0.95f),
@@ -393,25 +468,66 @@ class WallpaperRenderer(
                 edgeLightIntensity = state.typography.clockEdgeLightIntensity.coerceIn(0f, 1f),
                 outClockBounds = outClockBounds,
             )
-            if (parallaxActive) {
+            if (needsTranslate) {
                 canvas.restore()
             }
         } else {
             outClockBounds?.setEmpty()
         }
 
-        // 7. Real depth foreground layer overlapping the clock!
+        // 7. Depth foreground overlap layer (Lock Screen only, smoothly fades out/in via fgAlpha)
+        // Uses the EXACT same meshVerts as the backdrop so pixels lock 1:1 with zero ghosting.
+        // BUG-07: When dim, vignette, or film grain are active, isolate the foreground cutout into
+        // a single alpha-weighted saveLayer and composite those overlays via SRC_ATOP so they match
+        // the backdrop pixel-for-pixel without double-applying to the background or clock.
         if (drawFgOverClock && foregroundBitmap != null) {
-            applyBrightnessContrast(effects.brightness, effects.contrast)
-            drawCenterCrop(
-                canvas = canvas,
-                bitmap = foregroundBitmap,
-                dstWidth = width.toFloat(),
-                dstHeight = height.toFloat(),
-                userScale = effectiveScale,
-                offsetX = fgShiftX,
-                offsetY = fgShiftY,
+            val isolatePostEffects = shouldIsolateForegroundPostEffects(
+                dimAmount = effectiveDimAmount,
+                vignette = effVignette,
+                filmGrain = effGrain,
             )
+            if (isolatePostEffects) {
+                fgLayerPaint.alpha = fgAlpha
+                val fgSave = canvas.saveLayer(boundsRect, fgLayerPaint)
+                try {
+                    applyBrightnessContrast(effBrightness, effContrast)
+                    imagePaint.alpha = 255
+                    drawBackdropBitmap(canvas, foregroundBitmap, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
+
+                    if (effectiveDimAmount > 0.005f) {
+                        overlayPaint.shader = null
+                        overlayPaint.colorFilter = null
+                        overlayPaint.xfermode = srcAtopXfermode
+                        overlayPaint.color = Color.argb((effectiveDimAmount.coerceIn(0f, 0.85f) * 255f).roundToInt(), 8, 10, 14)
+                        canvas.drawRect(boundsRect, overlayPaint)
+                    }
+                    if (effVignette > 0.005f && cachedVignetteShader != null) {
+                        overlayPaint.colorFilter = null
+                        overlayPaint.xfermode = srcAtopXfermode
+                        overlayPaint.color = Color.WHITE
+                        overlayPaint.shader = cachedVignetteShader
+                        canvas.drawRect(boundsRect, overlayPaint)
+                    }
+                    if (effGrain > 0.005f && grainShader != null) {
+                        grainPaint.shader = grainShader
+                        grainPaint.xfermode = srcAtopXfermode
+                        grainPaint.alpha = (effGrain.coerceIn(0f, 0.4f) * 170f).roundToInt()
+                        canvas.drawRect(boundsRect, grainPaint)
+                    }
+                } finally {
+                    overlayPaint.xfermode = null
+                    overlayPaint.shader = null
+                    overlayPaint.colorFilter = null
+                    grainPaint.xfermode = null
+                    imagePaint.alpha = 255
+                    canvas.restoreToCount(fgSave)
+                }
+            } else {
+                applyBrightnessContrast(effBrightness, effContrast)
+                imagePaint.alpha = fgAlpha
+                drawBackdropBitmap(canvas, foregroundBitmap, width.toFloat(), height.toFloat(), effectiveScale, activeMeshVerts)
+                imagePaint.alpha = 255
+            }
         }
     }
 
@@ -420,16 +536,18 @@ class WallpaperRenderer(
         width: Float,
         height: Float,
         screenConfig: WallpaperScreenConfig,
+        brightness: Float,
+        contrast: Float,
     ) {
         val base = applyColorTransformToColor(
             screenConfig.solidBaseColor.toInt(),
-            screenConfig.effects.brightness,
-            screenConfig.effects.contrast,
+            brightness,
+            contrast,
         )
         val secondary = applyColorTransformToColor(
             screenConfig.solidSecondaryColor.toInt(),
-            screenConfig.effects.brightness,
-            screenConfig.effects.contrast,
+            brightness,
+            contrast,
         )
         overlayPaint.colorFilter = null
         overlayPaint.shader = LinearGradient(
@@ -581,10 +699,18 @@ class WallpaperRenderer(
         val clampedMix = safeMix.coerceIn(0f, 1f)
 
         val date = Date(nowMillis)
-        val is24Hour = DateFormat.is24HourFormat(context)
+        val is24Hour = type.timeFormat.resolveIs24Hour(DateFormat.is24HourFormat(context))
         val hours = if (is24Hour) hour24Format.format(date) else hour12Format.format(date)
         val minutes = minuteFormat.format(date)
-        val dateText = dateFormat.format(date)
+        val amPmText = if (!is24Hour) amPmFormat.format(date).uppercase(Locale.getDefault()) else ""
+        val rawDateText = dateFormat.format(date)
+        val effectiveDateText = when {
+            type.showDate && amPmText.isNotEmpty() -> "$rawDateText · $amPmText"
+            type.showDate -> rawDateText
+            amPmText.isNotEmpty() -> amPmText
+            else -> ""
+        }
+        val showMetaDate = effectiveDateText.isNotEmpty()
         val secRaw = secondsFormat.format(date)
         val sideMargin = width * 0.05f
 
@@ -602,9 +728,9 @@ class WallpaperRenderer(
             sideMargin = sideMargin,
             hours = hours,
             minutes = minutes,
-            dateText = dateText,
+            dateText = effectiveDateText,
             secondsText = lockSecondsText,
-            showDate = type.showDate,
+            showDate = showMetaDate,
             showSeconds = type.showSeconds,
             fontId = activeFontId,
             animating = false,
@@ -618,9 +744,9 @@ class WallpaperRenderer(
             sideMargin = sideMargin,
             hours = hours,
             minutes = minutes,
-            dateText = dateText,
+            dateText = effectiveDateText,
             secondsText = homeSecondsText,
-            showDate = type.showDate,
+            showDate = showMetaDate,
             showSeconds = type.showSeconds,
             fontId = activeFontId,
             animating = animationFrame.transitionActive,
@@ -673,9 +799,9 @@ class WallpaperRenderer(
             clockBaseColor = clockBaseColor,
             shadowAlpha = shadowAlpha,
             onePlusRed = type.onePlusRedEnabled,
-            showDate = type.showDate,
+            showDate = showMetaDate,
             showSeconds = type.showSeconds,
-            dateText = dateText,
+            dateText = effectiveDateText,
             secondsText = activeSecText,
             metaSizePx = morphedMetaSizePx,
             metaLetterSpacing = morphedMetaSpacing,
@@ -1043,13 +1169,11 @@ class WallpaperRenderer(
         plan: ClockLayoutPlan,
         sourceKey: String,
         sourceBitmap: Bitmap?,
-        screenConfig: WallpaperScreenConfig,
         effectiveScale: Float,
         effectiveBgBlur: Int,
-        effectiveDimAmount: Float,
-        blurOffsetX: Float,
-        blurOffsetY: Float,
-        parallaxActive: Boolean,
+        meshVerts: FloatArray?,
+        clockOffsetX: Float,
+        clockOffsetY: Float,
         frostedGlassEnabled: Boolean,
         blurLevel: Int,
         glassOpacity: Float,
@@ -1082,8 +1206,11 @@ class WallpaperRenderer(
             if (glassBg != null) {
                 canvas.save()
                 canvas.clipPath(path)
+                if (abs(clockOffsetX) > 0.01f || abs(clockOffsetY) > 0.01f) {
+                    canvas.translate(-clockOffsetX, -clockOffsetY)
+                }
                 imagePaint.alpha = (255 * alpha).roundToInt()
-                drawCenterCrop(canvas, glassBg, width, height, effectiveScale, blurOffsetX, blurOffsetY)
+                drawBackdropBitmap(canvas, glassBg, width, height, effectiveScale, meshVerts)
                 imagePaint.alpha = 255
                 canvas.restore()
             }
@@ -1191,8 +1318,9 @@ class WallpaperRenderer(
         autoContrast: Boolean,
     ): Int {
         if (!autoContrast) return requestedHex.toInt()
-        val effectiveLuminance = (cachedSampledLuminance * screenConfig.effects.brightness) *
-            (1f - screenConfig.effects.dimAmount * 0.85f)
+        val resolved = screenConfig.effects.resolveRenderedEffects()
+        val effectiveLuminance = (cachedSampledLuminance * resolved.brightness) *
+            (1f - resolved.dimAmount * 0.85f)
         val requestedColor = requestedHex.toInt()
         val requestedLum = computeLuminance(requestedColor)
 
@@ -1227,6 +1355,31 @@ class WallpaperRenderer(
         imagePaint.colorFilter = filter
     }
 
+    private fun drawBackdropBitmap(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        dstWidth: Float,
+        dstHeight: Float,
+        userScale: Float,
+        meshVerts: FloatArray?,
+    ) {
+        if (bitmap.isRecycled) return
+        if (meshVerts != null) {
+            canvas.drawBitmapMesh(
+                bitmap,
+                DepthWarpMesh.MESH_COLS,
+                DepthWarpMesh.MESH_ROWS,
+                meshVerts,
+                0,
+                null,
+                0,
+                imagePaint,
+            )
+        } else {
+            drawCenterCrop(canvas, bitmap, dstWidth, dstHeight, userScale)
+        }
+    }
+
     private fun drawCenterCrop(
         canvas: Canvas,
         bitmap: Bitmap,
@@ -1242,7 +1395,7 @@ class WallpaperRenderer(
         if (srcW <= 0f || srcH <= 0f) return
 
         val baseScale = max(dstWidth / srcW, dstHeight / srcH)
-        val finalScale = baseScale * userScale.coerceIn(1.0f, 1.55f)
+        val finalScale = baseScale * userScale.coerceIn(1.0f, 1.65f)
         val dx = (dstWidth - srcW * finalScale) * 0.5f + offsetX
         val dy = (dstHeight - srcH * finalScale) * 0.5f + offsetY
 
@@ -1307,6 +1460,11 @@ class WallpaperRenderer(
         cachedForegroundKey = null
         cachedForegroundBitmap?.recycle()
         cachedForegroundBitmap = null
+        if (loaded != null) {
+            depthWarpMesh.loadFromDepthMap(loaded)
+        } else {
+            depthWarpMesh.clear()
+        }
         return loaded
     }
 
@@ -1317,22 +1475,34 @@ class WallpaperRenderer(
      */
     private fun resolveForegroundCutout(
         source: Bitmap,
+        maskRefWidth: Int,
+        maskRefHeight: Int,
+        sourceBlurRadius: Int,
         depthMap: Bitmap,
         threshold: Float,
         softness: Float,
         revision: Int,
     ): Bitmap? {
-        val qThresh = (threshold * 100f).roundToInt()
-        val qSoft = (softness * 100f).roundToInt()
-        val key = "$cachedSourceKey|$cachedDepthKey|rev:$revision|t:$qThresh|s:$qSoft"
+        val key = buildForegroundCutoutKey(
+            sourceKey = cachedSourceKey.orEmpty(),
+            depthKey = cachedDepthKey.orEmpty(),
+            revision = revision,
+            threshold = threshold,
+            softness = softness,
+            quantizedBlur = WallpaperBlurCache.quantizeRadius(sourceBlurRadius),
+            sourceBitmapId = System.identityHashCode(source),
+            sourceWidth = source.width,
+            sourceHeight = source.height,
+        )
         if (key == cachedForegroundKey && cachedForegroundBitmap != null && cachedForegroundBitmap?.isRecycled == false) {
             return cachedForegroundBitmap
         }
 
         return try {
-            // Match mask size cleanly to the source aspect ratio up to 1080px wide for crisp edges & low RAM
-            val maskW = source.width.coerceAtMost(1080)
-            val maskH = ((source.height.toFloat() / source.width.toFloat()) * maskW).roundToInt().coerceAtLeast(1)
+            // Keep the cutout alpha mask sized to the original wallpaper aspect ratio (up to 1080px wide)
+            // even when `source` is a downsampled blurred bitmap, so cutout edges stay razor-crisp.
+            val maskW = maskRefWidth.coerceAtMost(1080).coerceAtLeast(1)
+            val maskH = ((maskRefHeight.toFloat() / maskRefWidth.toFloat().coerceAtLeast(1f)) * maskW).roundToInt().coerceAtLeast(1)
 
             val scaledDepth = if (depthMap.width == maskW && depthMap.height == maskH) {
                 depthMap
@@ -1514,14 +1684,13 @@ class WallpaperRenderer(
         return BitmapFactory.decodeResource(context.resources, resId, opts)
     }
 
-    private fun decodeSampledFile(path: String, reqW: Int, reqH: Int): Bitmap? {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, opts)
-        opts.inSampleSize = calculateInSampleSize(opts, reqW, reqH)
-        opts.inJustDecodeBounds = false
-        opts.inPreferredConfig = Bitmap.Config.ARGB_8888
-        return BitmapFactory.decodeFile(path, opts)
-    }
+    private fun decodeSampledFile(path: String, reqW: Int, reqH: Int): Bitmap? =
+        ImageOrientation.decodeSampledFileWithExif(
+            path = path,
+            reqW = reqW,
+            reqH = reqH,
+            config = Bitmap.Config.ARGB_8888,
+        )
 
     private fun calculateInSampleSize(opts: BitmapFactory.Options, reqW: Int, reqH: Int): Int {
         val height = opts.outHeight
@@ -1553,6 +1722,7 @@ class WallpaperRenderer(
         cachedForegroundBitmap = null
         cachedDepthBitmap?.recycle()
         cachedDepthBitmap = null
+        depthWarpMesh.clear()
         cachedBitmap = null
         grainShader = null
     }
@@ -1562,5 +1732,69 @@ class WallpaperRenderer(
         private val ONEPLUS_RED = Color.rgb(235, 0, 40) // #EB0028 iconic OnePlus Red
         private val WARM_SPECULAR_WHITE = Color.rgb(255, 246, 236)
         private val WARM_RIM_PEACH = Color.rgb(255, 214, 176)
+
+        /**
+         * Returns the Lock Screen Depth Effect visibility multiplier in `[0..1]`.
+         * Fades smoothly out during Unlock (`0f -> 0.78f`) and back in when locking.
+         */
+        internal fun computeDepthFadeAlpha(screenMix: Float): Float {
+            val m = screenMix.coerceIn(0f, 1f)
+            val t = (m / 0.78f).coerceIn(0f, 1f)
+            return 1f - t * t * (3f - 2f * t)
+        }
+
+        internal data class FormattedTimeParts(
+            val hours: String,
+            val minutes: String,
+            val amPm: String,
+        )
+
+        internal fun formatTimeParts(
+            nowMillis: Long,
+            is24Hour: Boolean,
+            locale: Locale = Locale.getDefault(),
+        ): FormattedTimeParts {
+            val date = Date(nowMillis)
+            val hFmt = SimpleDateFormat(if (is24Hour) "HH" else "h", locale)
+            val mFmt = SimpleDateFormat("mm", locale)
+            val aFmt = SimpleDateFormat("a", locale)
+            return FormattedTimeParts(
+                hours = hFmt.format(date),
+                minutes = mFmt.format(date),
+                amPm = if (is24Hour) "" else aFmt.format(date).uppercase(locale),
+            )
+        }
+
+        /**
+         * BUG-07: True when the foreground cutout drawn over the clock needs an isolated
+         * SRC_ATOP post-effect pass so dim, vignette, and film grain match the backdrop
+         * without double-applying onto the background or clock.
+         */
+        internal fun shouldIsolateForegroundPostEffects(
+            dimAmount: Float,
+            vignette: Float,
+            filmGrain: Float,
+        ): Boolean = dimAmount > 0.005f || vignette > 0.005f || filmGrain > 0.005f
+
+        /**
+         * BUG-07: Includes quantized blur radius and source bitmap identity/size so the cached
+         * foreground cutout refreshes as soon as the Lock Screen blur changes or finishes async
+         * computation, while staying O(1) cached when only color/dim/vignette/grain change.
+         */
+        internal fun buildForegroundCutoutKey(
+            sourceKey: String,
+            depthKey: String,
+            revision: Int,
+            threshold: Float,
+            softness: Float,
+            quantizedBlur: Int,
+            sourceBitmapId: Int,
+            sourceWidth: Int,
+            sourceHeight: Int,
+        ): String {
+            val qThresh = (threshold * 100f).roundToInt()
+            val qSoft = (softness * 100f).roundToInt()
+            return "$sourceKey|$depthKey|rev:$revision|t:$qThresh|s:$qSoft|b:$quantizedBlur|src:$sourceBitmapId:${sourceWidth}x$sourceHeight"
+        }
     }
 }

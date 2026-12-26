@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,10 +45,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -64,7 +69,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -75,7 +79,9 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +111,7 @@ fun WallpaperEditorScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -126,7 +133,6 @@ fun WallpaperEditorScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is EditorUiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
-                EditorUiEvent.OpenApplySheet -> viewModel.onApplyPressed()
                 EditorUiEvent.OpenSystemWallpaperPicker -> {
                     val liveIntent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
                         putExtra(
@@ -183,6 +189,7 @@ fun WallpaperEditorScreen(
                     EditorTopBar(
                         activeScreen = uiState.settings.activeScreen,
                         onCancel = viewModel::onCancelPressed,
+                        onAbout = { showAboutDialog = true },
                         onSelectScreen = viewModel::selectScreen,
                         onApply = viewModel::onApplyPressed,
                     )
@@ -251,6 +258,7 @@ fun WallpaperEditorScreen(
                     EditorTopBar(
                         activeScreen = uiState.settings.activeScreen,
                         onCancel = viewModel::onCancelPressed,
+                        onAbout = { showAboutDialog = true },
                         onSelectScreen = viewModel::selectScreen,
                         onApply = viewModel::onApplyPressed,
                     )
@@ -314,7 +322,7 @@ fun WallpaperEditorScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 244.dp),
+                                            .heightIn(max = 276.dp),
                                     ) {
                                         EditorCategoryContent(
                                             uiState = uiState,
@@ -387,57 +395,17 @@ fun WallpaperEditorScreen(
         )
     }
 
-    if (uiState.showApplySheet) {
-        ModalBottomSheet(
-            onDismissRequest = viewModel::dismissApplySheet,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.apply_sheet_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.apply_sheet_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.apply_oem_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Button(
-                    onClick = viewModel::saveAndOpenSystemPicker,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("apply_open_picker_button"),
-                ) {
-                    Text(stringResource(R.string.apply_open_system))
+    if (showAboutDialog) {
+        AboutDialog(
+            onDismiss = { showAboutDialog = false },
+            onOpenUrl = { url ->
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    // Ignore if no browser is installed
                 }
-                FilledTonalButton(
-                    onClick = viewModel::saveSettingsOnly,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("apply_save_only_button"),
-                ) {
-                    Text(stringResource(R.string.apply_save_only))
-                }
-            }
-        }
+            },
+        )
     }
 }
 
@@ -445,35 +413,70 @@ fun WallpaperEditorScreen(
 private fun EditorTopBar(
     activeScreen: ScreenTarget,
     onCancel: () -> Unit,
+    onAbout: () -> Unit,
     onSelectScreen: (ScreenTarget) -> Unit,
     onApply: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // ColorOS 17 translucent Cancel pill
-        Surface(
-            onClick = onCancel,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("cancel_button"),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                contentAlignment = Alignment.Center,
+            // ColorOS 17 translucent Cancel pill
+            Surface(
+                onClick = onCancel,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("cancel_button"),
             ) {
-                Text(
-                    text = stringResource(R.string.action_cancel),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                )
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // About button pill
+            Surface(
+                onClick = onAbout,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("about_button"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = stringResource(R.string.action_about),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.action_about),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -487,7 +490,7 @@ private fun EditorTopBar(
         Button(
             onClick = onApply,
             shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 9.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .testTag("apply_button"),
@@ -500,6 +503,111 @@ private fun EditorTopBar(
             )
         }
     }
+}
+
+@Composable
+private fun AboutDialog(
+    onDismiss: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.about_title),
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.about_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = stringResource(R.string.about_created_by),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                FilledTonalButton(
+                    onClick = { onOpenUrl("https://github.com/ELPEDR/FluxClock") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Code,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.about_github_label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { onOpenUrl("https://www.tiktok.com/@s20fhype") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.about_tiktok_label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { onOpenUrl("https://github.com/ELPEDR/FluxClock/blob/main/Credits.md") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("about_credits_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Description,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.about_credits_label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
 }
 
 @Composable
@@ -589,9 +697,10 @@ private fun EditorCategoryContent(
                 onUpdateDim = { dim -> viewModel.updateEffects { it.copy(dimAmount = dim) } },
             )
             EditorCategory.DEPTH -> DepthPanel(
-                preset = activeConfig.preset,
-                depthConfig = activeConfig.depth,
+                preset = uiState.settings.lockScreen.preset,
+                depthConfig = uiState.settings.lockScreen.depth,
                 depthUiState = uiState.depthUiState,
+                isLockScreen = uiState.settings.activeScreen == ScreenTarget.LOCK_SCREEN,
                 onDownloadModel = viewModel::downloadDepthModel,
                 onCancelDownload = viewModel::cancelDepthModelDownload,
                 onDeleteModel = viewModel::deleteDepthModel,
@@ -600,11 +709,22 @@ private fun EditorCategoryContent(
                 onTogglePreviewMap = viewModel::setShowDepthMapPreview,
                 onUpdateDepthConfig = viewModel::updateDepthConfig,
             )
-            EditorCategory.EFFECTS -> EffectsPanel(
-                effects = activeConfig.effects,
-                onUpdateEffects = viewModel::updateEffects,
-                onResetEffects = viewModel::resetEffects,
-            )
+            EditorCategory.EFFECTS -> {
+                val otherScreen = if (uiState.settings.activeScreen == ScreenTarget.LOCK_SCREEN) {
+                    ScreenTarget.HOME_SCREEN
+                } else {
+                    ScreenTarget.LOCK_SCREEN
+                }
+                EffectsPanel(
+                    activeScreen = uiState.settings.activeScreen,
+                    screenConfig = activeConfig,
+                    otherScreenEffects = uiState.settings.configFor(otherScreen).effects,
+                    onSelectEffect = viewModel::selectEffect,
+                    onUpdateEffectIntensity = viewModel::updateEffectIntensity,
+                    onUpdateBlurRadius = viewModel::updateBlurRadius,
+                    onResetEffects = viewModel::resetEffects,
+                )
+            }
             EditorCategory.COLOURS -> SystemColoursPanel(
                 state = uiState.settings,
                 onToggleSystemDynamic = viewModel::setUseSystemDynamicColor,
@@ -628,6 +748,7 @@ private fun EditorCategoryContent(
                 onUpdateLayout = viewModel::updateClockLayout,
                 onToggleDate = viewModel::setShowDate,
                 onToggleSeconds = viewModel::setShowSeconds,
+                onSelectTimeFormat = viewModel::setTimeFormat,
                 onToggleClockBackdropBlur = viewModel::setClockBackdropBlurEnabled,
                 onUpdateClockBackdropBlurIntensity = viewModel::updateClockBackdropBlurIntensity,
                 onUpdateClockGlassOpacity = viewModel::updateClockGlassOpacity,

@@ -27,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Self-contained Android Live WallpaperService backed by [WallpaperRenderer],
@@ -87,6 +88,10 @@ class DynamicClockWallpaperService : WallpaperService() {
 
         private var tiltX = 0f
         private var tiltY = 0f
+        private var homeClockScrollPx = 0f
+        private var homeAnchorOffset: Float? = null
+        private var lastObservedOffsetStep = 0f
+        private var seenTwoPageOffsetMove = false
 
         private val parallaxController = ParallaxSensorController(applicationContext) { tx, ty ->
             if (!visible || !screenInteractive || !surfaceValid || destroyed) return@ParallaxSensorController
@@ -248,6 +253,52 @@ class DynamicClockWallpaperService : WallpaperService() {
             }
         }
 
+        override fun onOffsetsChanged(
+            xOffset: Float,
+            yOffset: Float,
+            xOffsetStep: Float,
+            yOffsetStep: Float,
+            xPixelOffset: Int,
+            yPixelOffset: Int,
+        ) {
+            super.onOffsetsChanged(xOffset, yOffset, xOffsetStep, yOffsetStep, xPixelOffset, yPixelOffset)
+            val validMultiStep = xOffsetStep.isFinite() && xOffsetStep in MIN_PAGE_STEP..0.99f
+            val isUnitStep = xOffsetStep.isFinite() && xOffsetStep in 0.99f..1.01f
+
+            if (isUnitStep) {
+                val existingAnchor = homeAnchorOffset
+                if (existingAnchor != null && abs(xOffset - existingAnchor) > 0.005f) {
+                    seenTwoPageOffsetMove = true
+                }
+            }
+
+            // Capture the launcher's resting Home Screen page offset once unlocked so
+            // launchers whose main page isn't xOffset=0 (e.g. Samsung One UI with Discover
+            // or centered home page) keep the clock centered inside the screen bounds.
+            if (!isLockedNow() && xOffset.isFinite() && (validMultiStep || isUnitStep)) {
+                val stepChanged = abs(xOffsetStep - lastObservedOffsetStep) > 0.005f
+                if (homeAnchorOffset == null || stepChanged) {
+                    homeAnchorOffset = snapOffsetToNearestPage(xOffset, xOffsetStep)
+                    lastObservedOffsetStep = xOffsetStep
+                    if (stepChanged) seenTwoPageOffsetMove = false
+                }
+            }
+
+            val newScrollPx = computeHomeClockScrollPx(
+                surfaceWidth = surfaceWidth,
+                xOffset = xOffset,
+                xOffsetStep = xOffsetStep,
+                anchorOffset = homeAnchorOffset,
+                allowUnitStep = seenTwoPageOffsetMove,
+            )
+            if (abs(newScrollPx - homeClockScrollPx) > 0.5f) {
+                homeClockScrollPx = newScrollPx
+                if (canRender() && (currentTarget == ScreenTarget.HOME_SCREEN || animationController.isAnimating(SystemClock.elapsedRealtime()))) {
+                    requestDrawNow()
+                }
+            }
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) {
@@ -344,23 +395,29 @@ class DynamicClockWallpaperService : WallpaperService() {
         }
 
         private fun updateParallaxRegistration() {
-            val cfg = latestState.configFor(currentTarget)
-            val depth = cfg.depth
+            // BUG-03: Tilt parallax sensor runs exclusively on the Lock Screen.
+            val lockCfg = latestState.configFor(ScreenTarget.LOCK_SCREEN)
+            val depth = lockCfg.depth
             val shouldTrack = !destroyed &&
                 visible &&
                 surfaceValid &&
                 screenInteractive &&
+                currentTarget == ScreenTarget.LOCK_SCREEN &&
                 depth.enabled &&
                 depth.parallaxEnabled &&
                 depth.parallaxStrength > 0.01f &&
-                depthMapStore.hasDepthMap(cfg)
+                depthMapStore.hasDepthMap(lockCfg)
 
             if (shouldTrack) {
                 parallaxController.start()
             } else {
                 parallaxController.stop()
-                tiltX = 0f
-                tiltY = 0f
+                // Reset tilt immediately only if settled/hidden; otherwise let it relax smoothly
+                // along with depthFadeAlpha during the Unlock Fade Out.
+                if (!canRender() || !animationController.isAnimating(SystemClock.elapsedRealtime())) {
+                    tiltX = 0f
+                    tiltY = 0f
+                }
             }
         }
 
@@ -444,6 +501,7 @@ class DynamicClockWallpaperService : WallpaperService() {
                             drawClockOverlay = true,
                             parallaxTiltX = tiltX,
                             parallaxTiltY = tiltY,
+                            homeClockScrollX = homeClockScrollPx,
                         )
                     } finally {
                         try {
@@ -456,6 +514,10 @@ class DynamicClockWallpaperService : WallpaperService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Recovered from wallpaper draw error", e)
             } finally {
+                if (!stillAnimating && currentTarget == ScreenTarget.HOME_SCREEN) {
+                    tiltX = 0f
+                    tiltY = 0f
+                }
                 handler.removeCallbacks(keyguardWatch)
                 if (currentTarget == ScreenTarget.LOCK_SCREEN && screenInteractive && isLockedNow()) {
                     handler.postDelayed(keyguardWatch, 32L)
@@ -508,5 +570,47 @@ class DynamicClockWallpaperService : WallpaperService() {
 
     companion object {
         private const val TAG = "DynamicClockWallpaper"
+        private const val MIN_PAGE_STEP = 0.04f
+
+        internal fun snapOffsetToNearestPage(xOffset: Float, xOffsetStep: Float): Float {
+            val clamped = xOffset.coerceIn(0f, 1f)
+            if (!xOffsetStep.isFinite() || xOffsetStep < MIN_PAGE_STEP) return clamped
+            val nearest = kotlin.math.round(clamped / xOffsetStep) * xOffsetStep
+            return nearest.coerceIn(0f, 1f)
+        }
+
+        /**
+         * Translates Android launcher wallpaper scroll offsets into the Home Screen clock's
+         * horizontal pixel offset relative to [anchorOffset] (the user's main Home Screen page).
+         *
+         * - Ignores `xPixelOffset` completely because OEM launchers (e.g. Samsung One UI) use it
+         *   for wide-wallpaper parallax and report negative values even on the primary home page,
+         *   which previously clipped the clock off the left side of the screen.
+         * - When resting on the anchored Home Screen page (`xOffset == anchorOffset`), returns `0f`.
+         * - Swiping right/left to adjacent pages translates the clock 1:1 with the app icons.
+         */
+        internal fun computeHomeClockScrollPx(
+            surfaceWidth: Int,
+            xOffset: Float,
+            xOffsetStep: Float,
+            anchorOffset: Float?,
+            allowUnitStep: Boolean = false,
+        ): Float {
+            if (surfaceWidth <= 0 || !xOffset.isFinite() || anchorOffset == null || !anchorOffset.isFinite()) {
+                return 0f
+            }
+            val clampedOffset = xOffset.coerceIn(0f, 1f)
+            val clampedAnchor = anchorOffset.coerceIn(0f, 1f)
+            val delta = clampedOffset - clampedAnchor
+            return when {
+                xOffsetStep.isFinite() && xOffsetStep in MIN_PAGE_STEP..0.99f -> {
+                    -(delta / xOffsetStep) * surfaceWidth.toFloat()
+                }
+                xOffsetStep.isFinite() && xOffsetStep in 0.99f..1.01f && allowUnitStep -> {
+                    -delta * surfaceWidth.toFloat()
+                }
+                else -> 0f
+            }
+        }
     }
 }

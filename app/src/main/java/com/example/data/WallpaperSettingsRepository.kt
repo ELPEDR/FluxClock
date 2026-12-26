@@ -15,7 +15,9 @@ import com.example.model.ClockScreenTransform
 import com.example.model.DepthConfig
 import com.example.model.EffectsConfig
 import com.example.model.ScreenTarget
+import com.example.model.TimeFormatMode
 import com.example.model.TypographyConfig
+import com.example.model.WallpaperEffectType
 import com.example.model.WallpaperPreset
 import com.example.model.WallpaperScreenConfig
 import com.example.model.WallpaperSettingsState
@@ -52,6 +54,7 @@ class WallpaperSettingsRepository(private val context: Context) {
 
         prefs[KEY_TYPE_SHOW_DATE] = t.showDate
         prefs[KEY_TYPE_SHOW_SECONDS] = t.showSeconds
+        prefs[KEY_TYPE_TIME_FORMAT] = t.timeFormat.id
         prefs[KEY_TYPE_CLOCK_COLOR] = t.clockColorHex
         prefs[KEY_TYPE_AUTO_CONTRAST] = t.autoContrastClock
         prefs[KEY_TYPE_BACKDROP_BLUR_ENABLED] = t.clockBackdropBlurEnabled
@@ -101,6 +104,8 @@ class WallpaperSettingsRepository(private val context: Context) {
         prefs[longPreferencesKey("${prefix}_solid_base")] = cfg.solidBaseColor
         prefs[longPreferencesKey("${prefix}_solid_secondary")] = cfg.solidSecondaryColor
         prefs[floatPreferencesKey("${prefix}_scale")] = cfg.imageScale
+        prefs[stringPreferencesKey("${prefix}_active_effect")] = cfg.effects.activeEffect.id
+        prefs[floatPreferencesKey("${prefix}_effect_intensity")] = cfg.effects.effectIntensity
         prefs[floatPreferencesKey("${prefix}_blur")] = cfg.effects.blurRadius
         prefs[floatPreferencesKey("${prefix}_brightness")] = cfg.effects.brightness
         prefs[floatPreferencesKey("${prefix}_contrast")] = cfg.effects.contrast
@@ -133,6 +138,7 @@ class WallpaperSettingsRepository(private val context: Context) {
                 homeClock = decodeClockTransform(prefs, "home_clock", defaultType.homeClock),
                 showDate = prefs[KEY_TYPE_SHOW_DATE] ?: defaultType.showDate,
                 showSeconds = prefs[KEY_TYPE_SHOW_SECONDS] ?: defaultType.showSeconds,
+                timeFormat = TimeFormatMode.fromId(prefs[KEY_TYPE_TIME_FORMAT] ?: defaultType.timeFormat.id),
                 clockColorHex = prefs[KEY_TYPE_CLOCK_COLOR] ?: defaultType.clockColorHex,
                 autoContrastClock = prefs[KEY_TYPE_AUTO_CONTRAST] ?: defaultType.autoContrastClock,
                 clockBackdropBlurEnabled = prefs[KEY_TYPE_BACKDROP_BLUR_ENABLED] ?: defaultType.clockBackdropBlurEnabled,
@@ -183,6 +189,10 @@ class WallpaperSettingsRepository(private val context: Context) {
             solidSecondaryColor = prefs[longPreferencesKey("${prefix}_solid_secondary")] ?: fallback.solidSecondaryColor,
             imageScale = prefs[floatPreferencesKey("${prefix}_scale")] ?: fallback.imageScale,
             effects = EffectsConfig(
+                activeEffect = WallpaperEffectType.fromId(
+                    prefs[stringPreferencesKey("${prefix}_active_effect")] ?: fallback.effects.activeEffect.id,
+                ),
+                effectIntensity = prefs[floatPreferencesKey("${prefix}_effect_intensity")] ?: fallback.effects.effectIntensity,
                 blurRadius = prefs[floatPreferencesKey("${prefix}_blur")] ?: fallback.effects.blurRadius,
                 brightness = prefs[floatPreferencesKey("${prefix}_brightness")] ?: fallback.effects.brightness,
                 contrast = prefs[floatPreferencesKey("${prefix}_contrast")] ?: fallback.effects.contrast,
@@ -231,6 +241,7 @@ class WallpaperSettingsRepository(private val context: Context) {
         private val KEY_TYPE_LAYOUT = stringPreferencesKey("type_layout")
         private val KEY_TYPE_SHOW_DATE = booleanPreferencesKey("type_show_date")
         private val KEY_TYPE_SHOW_SECONDS = booleanPreferencesKey("type_show_seconds")
+        private val KEY_TYPE_TIME_FORMAT = stringPreferencesKey("type_time_format")
         private val KEY_TYPE_CLOCK_COLOR = longPreferencesKey("type_clock_color")
         private val KEY_TYPE_AUTO_CONTRAST = booleanPreferencesKey("type_auto_contrast")
         private val KEY_TYPE_BACKDROP_BLUR_ENABLED = booleanPreferencesKey("type_backdrop_blur_enabled")

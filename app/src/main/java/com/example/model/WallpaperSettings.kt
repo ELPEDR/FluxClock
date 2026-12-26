@@ -193,14 +193,175 @@ data class FontMetadata(
     val hasWeightAxis: Boolean get() = axes.any { it.tag.equals("wght", ignoreCase = true) }
 }
 
-data class EffectsConfig(
-    val blurRadius: Float = 0f,      // 0f..28f
-    val brightness: Float = 1.0f,    // 0.4f..1.4f
-    val contrast: Float = 1.0f,      // 0.6f..1.6f
-    val vignette: Float = 0.16f,     // 0f..0.75f
-    val dimAmount: Float = 0.08f,    // 0f..0.65f
-    val filmGrain: Float = 0.0f,     // 0f..0.35f
+enum class WallpaperEffectType(
+    val id: String,
+    @StringRes val labelRes: Int,
+    val defaultIntensity: Float,
+) {
+    NONE("none", R.string.effect_type_none, 0.0f),
+    BLUR("blur", R.string.effect_type_blur, 0.45f),
+    VIGNETTE("vignette", R.string.effect_type_vignette, 0.58f),
+    BRIGHTNESS("brightness", R.string.effect_type_brightness, 0.78f),
+    CONTRAST("contrast", R.string.effect_type_contrast, 0.76f),
+    GRAIN("grain", R.string.effect_type_grain, 0.58f);
+
+    companion object {
+        fun fromId(id: String?): WallpaperEffectType = entries.firstOrNull { it.id == id } ?: NONE
+    }
+}
+
+enum class TimeFormatMode(
+    val id: String,
+    @StringRes val labelRes: Int,
+) {
+    SYSTEM("system", R.string.time_format_system),
+    HOUR_12("12h", R.string.time_format_12h),
+    HOUR_24("24h", R.string.time_format_24h);
+
+    fun resolveIs24Hour(systemIs24Hour: Boolean): Boolean = when (this) {
+        SYSTEM -> systemIs24Hour
+        HOUR_12 -> false
+        HOUR_24 -> true
+    }
+
+    companion object {
+        fun fromId(id: String?): TimeFormatMode = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+data class ResolvedEffects(
+    val blurRadius: Float,
+    val foregroundBlurRadius: Float = 0f,
+    val brightness: Float,
+    val contrast: Float,
+    val vignette: Float,
+    val dimAmount: Float,
+    val filmGrain: Float,
 )
+
+data class EffectsConfig(
+    val activeEffect: WallpaperEffectType = WallpaperEffectType.NONE,
+    val effectIntensity: Float = 0.50f, // 0f..1f for the currently active effect
+    val blurRadius: Float = 0f,         // 0f..28f independent per-screen Background Blur (wallpaper only)
+    val brightness: Float = 1.0f,       // 0.45f..1.40f (legacy / resolved mirror)
+    val contrast: Float = 1.0f,         // 0.65f..1.55f (legacy / resolved mirror)
+    val vignette: Float = 0.16f,        // 0f..0.72f (legacy / resolved mirror)
+    val dimAmount: Float = 0.08f,       // 0f..0.65f
+    val filmGrain: Float = 0.0f,        // 0f..0.32f (legacy / resolved mirror)
+) {
+    fun resolveRenderedEffects(): ResolvedEffects {
+        val t = effectIntensity.coerceIn(0f, 1f)
+        val isBlurEffect = activeEffect == WallpaperEffectType.BLUR
+        val globalBlur = if (isBlurEffect) t * MAX_BLUR_RADIUS else 0f
+        val resolvedBlur = if (isBlurEffect) {
+            globalBlur
+        } else {
+            blurRadius.coerceIn(0f, MAX_BLUR_RADIUS)
+        }
+        val resolvedBrightness = if (activeEffect == WallpaperEffectType.BRIGHTNESS) {
+            MIN_BRIGHTNESS + (MAX_BRIGHTNESS - MIN_BRIGHTNESS) * t
+        } else {
+            1.0f
+        }
+        val resolvedContrast = if (activeEffect == WallpaperEffectType.CONTRAST) {
+            MIN_CONTRAST + (MAX_CONTRAST - MIN_CONTRAST) * t
+        } else {
+            1.0f
+        }
+        val resolvedVignette = if (activeEffect == WallpaperEffectType.VIGNETTE) {
+            t * MAX_VIGNETTE
+        } else {
+            0.0f
+        }
+        val resolvedGrain = if (activeEffect == WallpaperEffectType.GRAIN) {
+            t * MAX_GRAIN
+        } else {
+            0.0f
+        }
+        return ResolvedEffects(
+            blurRadius = resolvedBlur,
+            foregroundBlurRadius = globalBlur,
+            brightness = resolvedBrightness,
+            contrast = resolvedContrast,
+            vignette = resolvedVignette,
+            dimAmount = dimAmount.coerceIn(0f, MAX_DIM),
+            filmGrain = resolvedGrain,
+        )
+    }
+
+    fun withSelectedEffect(effect: WallpaperEffectType): EffectsConfig {
+        val nextIntensity = when (effect) {
+            WallpaperEffectType.NONE -> 0f
+            else -> if (activeEffect == effect) effectIntensity else effect.defaultIntensity
+        }
+        return withEffectIntensity(effect, nextIntensity)
+    }
+
+    fun withEffectIntensity(effect: WallpaperEffectType, rawIntensity: Float): EffectsConfig {
+        val t = rawIntensity.coerceIn(0f, 1f)
+        return when (effect) {
+            WallpaperEffectType.NONE -> copy(
+                activeEffect = WallpaperEffectType.NONE,
+                effectIntensity = 0f,
+                brightness = 1.0f,
+                contrast = 1.0f,
+                vignette = 0f,
+                filmGrain = 0f,
+            )
+            WallpaperEffectType.BLUR -> copy(
+                activeEffect = WallpaperEffectType.BLUR,
+                effectIntensity = t,
+                brightness = 1.0f,
+                contrast = 1.0f,
+                vignette = 0f,
+                filmGrain = 0f,
+            )
+            WallpaperEffectType.VIGNETTE -> copy(
+                activeEffect = WallpaperEffectType.VIGNETTE,
+                effectIntensity = t,
+                brightness = 1.0f,
+                contrast = 1.0f,
+                vignette = t * MAX_VIGNETTE,
+                filmGrain = 0f,
+            )
+            WallpaperEffectType.BRIGHTNESS -> copy(
+                activeEffect = WallpaperEffectType.BRIGHTNESS,
+                effectIntensity = t,
+                brightness = MIN_BRIGHTNESS + (MAX_BRIGHTNESS - MIN_BRIGHTNESS) * t,
+                contrast = 1.0f,
+                vignette = 0f,
+                filmGrain = 0f,
+            )
+            WallpaperEffectType.CONTRAST -> copy(
+                activeEffect = WallpaperEffectType.CONTRAST,
+                effectIntensity = t,
+                brightness = 1.0f,
+                contrast = MIN_CONTRAST + (MAX_CONTRAST - MIN_CONTRAST) * t,
+                vignette = 0f,
+                filmGrain = 0f,
+            )
+            WallpaperEffectType.GRAIN -> copy(
+                activeEffect = WallpaperEffectType.GRAIN,
+                effectIntensity = t,
+                brightness = 1.0f,
+                contrast = 1.0f,
+                vignette = 0f,
+                filmGrain = t * MAX_GRAIN,
+            )
+        }
+    }
+
+    companion object {
+        const val MAX_BLUR_RADIUS = 28f
+        const val MIN_BRIGHTNESS = 0.45f
+        const val MAX_BRIGHTNESS = 1.40f
+        const val MIN_CONTRAST = 0.65f
+        const val MAX_CONTRAST = 1.55f
+        const val MAX_VIGNETTE = 0.72f
+        const val MAX_DIM = 0.65f
+        const val MAX_GRAIN = 0.32f
+    }
+}
 
 data class DepthConfig(
     val enabled: Boolean = true,
@@ -258,6 +419,7 @@ data class TypographyConfig(
     ),
     val showDate: Boolean = true,
     val showSeconds: Boolean = false,
+    val timeFormat: TimeFormatMode = TimeFormatMode.SYSTEM,
     val clockColorHex: Long = 0xFFF4F6FA,
     val autoContrastClock: Boolean = false,
     val clockBackdropBlurEnabled: Boolean = false,
@@ -287,12 +449,33 @@ data class WallpaperSettingsState(
     val matchLockScreen: Boolean = true,
     val useSystemDynamicColor: Boolean = true,
     val activePaletteId: String = "glacier",
-    val lockScreen: WallpaperScreenConfig = WallpaperScreenConfig(),
+    val lockScreen: WallpaperScreenConfig = WallpaperScreenConfig(
+        effects = EffectsConfig(
+            activeEffect = WallpaperEffectType.NONE,
+            effectIntensity = 0f,
+            blurRadius = 0f,
+            dimAmount = 0.08f,
+            vignette = 0f,
+        ),
+    ),
     val homeScreen: WallpaperScreenConfig = WallpaperScreenConfig(
-        effects = EffectsConfig(blurRadius = 10f, dimAmount = 0.18f, vignette = 0.15f),
+        effects = EffectsConfig(
+            activeEffect = WallpaperEffectType.NONE,
+            effectIntensity = 0f,
+            blurRadius = 10f,
+            dimAmount = 0.18f,
+            vignette = 0f,
+        ),
     ),
     val typography: TypographyConfig = TypographyConfig(),
 ) {
-    fun configFor(target: ScreenTarget): WallpaperScreenConfig =
-        if (target == ScreenTarget.LOCK_SCREEN || matchLockScreen) lockScreen else homeScreen
+    /**
+     * IMP-02: Lock Screen and Home Screen effects & blur are ALWAYS independent,
+     * even when `matchLockScreen` keeps their backdrop wallpaper synchronized.
+     */
+    fun configFor(target: ScreenTarget): WallpaperScreenConfig = when {
+        target == ScreenTarget.LOCK_SCREEN -> lockScreen
+        matchLockScreen -> lockScreen.copy(effects = homeScreen.effects)
+        else -> homeScreen
+    }
 }

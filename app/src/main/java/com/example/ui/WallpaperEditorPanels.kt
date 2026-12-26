@@ -64,6 +64,7 @@ import com.example.model.FontMetadata
 import com.example.model.FontSourceKind
 import com.example.model.ScreenTarget
 import com.example.model.SystemPalettePreset
+import com.example.model.TimeFormatMode
 import com.example.model.WallpaperPreset
 import com.example.model.WallpaperScreenConfig
 import com.example.model.WallpaperSettingsState
@@ -305,86 +306,6 @@ private fun WallpaperPresetThumbnail(
 }
 
 @Composable
-fun EffectsPanel(
-    effects: EffectsConfig,
-    onUpdateEffects: ((EffectsConfig) -> EffectsConfig) -> Unit,
-    onResetEffects: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.category_effects),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(
-                onClick = onResetEffects,
-                modifier = Modifier.testTag("reset_effects_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(stringResource(R.string.effect_reset))
-            }
-        }
-
-        EditorSliderRow(
-            label = stringResource(R.string.effect_blur),
-            valueText = "${effects.blurRadius.roundToInt()}",
-            value = effects.blurRadius,
-            valueRange = 0f..28f,
-            onValueChange = { v -> onUpdateEffects { it.copy(blurRadius = v) } },
-            testTag = "effect_blur_slider",
-        )
-        EditorSliderRow(
-            label = stringResource(R.string.effect_brightness),
-            valueText = "${(effects.brightness * 100f).roundToInt()}%",
-            value = effects.brightness,
-            valueRange = 0.45f..1.40f,
-            onValueChange = { v -> onUpdateEffects { it.copy(brightness = v) } },
-            testTag = "effect_brightness_slider",
-        )
-        EditorSliderRow(
-            label = stringResource(R.string.effect_contrast),
-            valueText = "${(effects.contrast * 100f).roundToInt()}%",
-            value = effects.contrast,
-            valueRange = 0.65f..1.55f,
-            onValueChange = { v -> onUpdateEffects { it.copy(contrast = v) } },
-            testTag = "effect_contrast_slider",
-        )
-        EditorSliderRow(
-            label = stringResource(R.string.effect_vignette),
-            valueText = "${(effects.vignette * 100f).roundToInt()}%",
-            value = effects.vignette,
-            valueRange = 0f..0.72f,
-            onValueChange = { v -> onUpdateEffects { it.copy(vignette = v) } },
-            testTag = "effect_vignette_slider",
-        )
-        EditorSliderRow(
-            label = stringResource(R.string.effect_grain),
-            valueText = "${(effects.filmGrain * 100f).roundToInt()}%",
-            value = effects.filmGrain,
-            valueRange = 0f..0.32f,
-            onValueChange = { v -> onUpdateEffects { it.copy(filmGrain = v) } },
-            testTag = "effect_grain_slider",
-        )
-    }
-}
-
-@Composable
 fun SystemColoursPanel(
     state: WallpaperSettingsState,
     onToggleSystemDynamic: (Boolean) -> Unit,
@@ -543,6 +464,7 @@ fun TypographyPanel(
     onUpdateLayout: (ClockLayout) -> Unit,
     onToggleDate: (Boolean) -> Unit,
     onToggleSeconds: (Boolean) -> Unit,
+    onSelectTimeFormat: (TimeFormatMode) -> Unit,
     onToggleClockBackdropBlur: (Boolean) -> Unit,
     onUpdateClockBackdropBlurIntensity: (Float) -> Unit,
     onUpdateClockGlassOpacity: (Float) -> Unit,
@@ -794,6 +716,28 @@ fun TypographyPanel(
                 label = { Text("Sec") },
                 modifier = Modifier.testTag("toggle_seconds_chip"),
             )
+        }
+
+        // IMP-01: 12-hour / 24-hour / System time format selector
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.time_format_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+            TimeFormatMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = type.timeFormat == mode,
+                    onClick = { onSelectTimeFormat(mode) },
+                    label = { Text(stringResource(mode.labelRes), maxLines = 1) },
+                    modifier = Modifier.testTag("time_format_${mode.id}"),
+                )
+            }
         }
 
         // Independent per-screen size & coordinates
